@@ -1,0 +1,138 @@
+:root {
+  color-scheme: dark;
+  --space: #0b1016;
+  --panel: #18222c;
+  --line: #3a4b59;
+  --text: #edf2f5;
+  --muted: #9db0bd;
+  --flame: #ffb02e;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--text);
+  font: 16px/1.4 "Cascadia Mono", Consolas, Menlo, monospace;
+  background-color: var(--space);
+  background-image:
+    radial-gradient(1.5px 1.5px at 40px 60px, #fff, transparent),
+    radial-gradient(1px 1px at 170px 140px, #9db0bd, transparent),
+    radial-gradient(1.5px 1.5px at 260px 30px, #cfe3ef, transparent),
+    radial-gradient(1px 1px at 90px 220px, #fff, transparent),
+    radial-gradient(1px 1px at 310px 250px, #9db0bd, transparent);
+  background-size: 340px 290px;
+}
+
+.screen {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px 16px;
+}
+
+h1, h2 { margin: 0; line-height: 1; text-transform: uppercase; }
+h1 {
+  font-size: clamp(40px, 11vw, 84px);
+  letter-spacing: -0.04em;
+  text-shadow: 0 5px 0 #c4362b;
+  color: var(--flame);
+}
+h2 { font-size: 72px; letter-spacing: 0.12em; margin-right: -0.12em; color: var(--flame); }
+p { margin: 0; }
+
+canvas { image-rendering: pixelated; }
+#parade { max-width: 100%; }
+
+.panel {
+  width: min(360px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  background: var(--panel);
+  border: 3px solid var(--line);
+}
+.row { display: flex; gap: 8px; align-items: center; }
+.row button { flex: none; }
+.muted, label { color: var(--muted); font-size: 14px; }
+.help { text-align: center; max-width: 440px; }
+#create { margin-bottom: 12px; }
+#error { color: #ff9c8f; font-size: 14px; }
+#error:empty { display: none; }
+
+input, button {
+  font: inherit;
+  color: var(--text);
+  background: #0f171e;
+  border: 3px solid var(--line);
+  border-radius: 0;
+  padding: 9px 12px;
+  min-width: 0;
+}
+input { width: 100%; }
+#code { text-transform: uppercase; letter-spacing: 0.2em; }
+button { cursor: pointer; background: #263542; font-weight: 700; white-space: nowrap; }
+button:hover:not(:disabled) { border-color: var(--muted); }
+button.primary { background: var(--flame); border-color: #ffd58a; color: #251500; }
+button.primary:hover { background: #ffc154; }
+button:disabled { cursor: default; opacity: 0.55; }
+button[aria-pressed="true"] { border-color: var(--flame); color: var(--flame); opacity: 1; }
+:focus-visible { outline: 3px solid #7fd0ff; outline-offset: 2px; }
+
+kbd { font: inherit; color: var(--text); border: 1px solid var(--line); padding: 0 5px; }
+
+ul { list-style: none; margin: 0; padding: 0; }
+#roster { display: grid; gap: 6px; }
+#roster li, #scores li { display: flex; align-items: center; gap: 8px; }
+#roster small { margin-left: auto; color: var(--muted); }
+.swatch { width: 14px; height: 14px; flex: none; }
+
+#play {
+  --board: min(100vw - 24px, (100vh - 116px) * 15 / 13);
+  width: var(--board);
+  min-height: 100vh;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+#play header, #play footer { display: flex; align-items: center; gap: 16px; min-height: 40px; }
+#scores { display: flex; flex-wrap: wrap; gap: 2px 18px; flex: 1; font-size: 14px; }
+#scores .out { opacity: 0.45; text-decoration: line-through; }
+#scores b { color: var(--flame); }
+#clock { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+#clock.breach { color: #ff7b6b; }
+#stats { display: flex; flex-wrap: wrap; gap: 2px 18px; flex: 1; font-size: 14px; color: var(--muted); }
+#stats b { color: var(--text); }
+#mute { padding: 4px 10px; font-size: 14px; }
+
+#stage { position: relative; }
+#board { display: block; width: 100%; height: auto; }
+#banner {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font-size: clamp(28px, 7vmin, 64px);
+  font-weight: 700;
+  line-height: 1.1;
+  text-shadow: 0 4px 0 #000, 0 0 14px #000;
+  pointer-events: none;
+}
+
+#offline {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #7c2018;
+  padding: 8px 16px;
+}

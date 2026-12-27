@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bombrillion</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="home" class="screen">
+    <h1>Bombrillion</h1>
+    <canvas id="parade" width="480" height="84" aria-hidden="true"></canvas>
+    <form id="joinForm" class="panel">
+      <label for="name">Your name</label>
+      <input id="name" maxlength="12" autocomplete="off" spellcheck="false" placeholder="Astronaut">
+      <button type="button" id="create" class="primary">Create a room</button>
+      <label for="code">Or join a friend's room</label>
+      <div class="row">
+        <input id="code" maxlength="4" autocomplete="off" spellcheck="false" placeholder="CODE">
+        <button type="submit" id="join">Join</button>
+      </div>
+      <p id="error" role="alert"></p>
+    </form>
+  </main>
+
+  <main id="lobby" class="screen" hidden>
+    <p class="muted">Room code</p>
+    <h2 id="roomCode"></h2>
+    <div class="panel">
+      <button type="button" id="copy">Copy invite link</button>
+      <p id="localNote" class="muted" hidden></p>
+      <ul id="roster"></ul>
+      <div class="row" id="targets" role="group" aria-label="Wins needed">
+        <span>First to</span>
+        <button type="button" data-n="1">1</button>
+        <button type="button" data-n="3">3</button>
+        <button type="button" data-n="5">5</button>
+      </div>
+      <button type="button" id="start" class="primary">Start</button>
+      <p id="waiting" class="muted">Waiting for the host to start.</p>
+    </div>
+    <p class="muted help">
+      Move with <kbd>WASD</kbd> or the arrow keys. Plant a rocket with <kbd>Space</kbd>. Gamepads work too.
+    </p>
+  </main>
+
+  <main id="play" hidden>
+    <header>
+      <ul id="scores"></ul>
+      <span id="clock"></span>
+    </header>
+    <div id="stage">
+      <canvas id="board" width="720" height="624"></canvas>
+      <div id="banner" role="status"></div>
+    </div>
+    <footer>
+      <ul id="stats"></ul>
+      <button type="button" id="mute">Sound on</button>
+    </footer>
+  </main>
+
+  <div id="offline" role="status" hidden>Connection lost. Reconnecting…</div>
+  <script type="module" src="client.js"></script>
+</body>
+</html>

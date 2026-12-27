@@ -1,0 +1,61 @@
+# Bombrillion
+
+An online versus game for 2 to 8 players. Plant rockets, blast crates, grab
+upgrades, and be the last astronaut standing.
+
+## Run it
+
+You need [Node.js](https://nodejs.org) 20 or newer.
+
+```
+npm install
+node server.js
+```
+
+Open http://localhost:3000, create a room, and send friends the invite link.
+
+## Play with friends
+
+**On the same network:** the invite link works as is. If Windows asks whether
+Node may use the network, allow it.
+
+**Over the internet:** your computer needs a public address. A free Cloudflare
+quick tunnel gives you one without an account:
+
+```
+winget install Cloudflare.cloudflared
+cloudflared tunnel --url http://localhost:3000
+```
+
+It prints an `https://….trycloudflare.com` address. Open the game at that address
+yourself, so the invite link uses it too. Anyone with the address can reach the
+game while the tunnel runs. Press Ctrl+C to stop it.
+
+For something always on, any host that runs Node and allows WebSockets will do.
+The start command is `node server.js`, and the port comes from `PORT`. Run a
+single instance, because rooms live in memory.
+
+## Controls
+
+| Action | Keyboard | Gamepad |
+| --- | --- | --- |
+| Move | WASD or arrow keys | D-pad or left stick |
+| Plant a rocket | Space or Enter | A or B |
+
+## Rules
+
+- Rockets go off after 2.5 seconds and set off any rocket they reach.
+- Crates can hide upgrades: extra rocket, longer range, more speed, or kick
+  (walk into a rocket to slide it).
+- After 2 minutes the hull breaches, and blocks close in from the edges.
+- If the last players go down together, the round is a draw.
+- Anyone who joins mid-round plays from the next round.
+
+## Where things are
+
+- `public/shared.js`: board size, timings, and movement, used by server and browser
+- `game.js`: the rules of a round
+- `server.js`: web server, rooms, and match flow
+- `public/client.js`: menus, input, movement prediction, and drawing
+- `public/sprites.js`, `public/sound.js`: art and sound, all made in code
+- `test/`: rule tests, run with `npm test`

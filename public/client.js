@@ -1,0 +1,537 @@
+import {
+  W, H, TPS, WALL, CRATE, FIRE_TICKS, ROUND_TICKS, COLORS, SPIRAL, idx, stepSize, move,
+} from './shared.js';
+import { sprites, drawGuy, T, PX } from './sprites.js';
+import * as sound from './sound.js';
+
+const $ = (id) => document.getElementById(id);
+const STEP = 1000 / TPS;
+const INTERP_DELAY = 100; // other players are drawn this far in the past, to hide jitter
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+
+let ws = null;
+let myId = null;
+let room = null; // latest 'room' message
+let roomCode = null;
+let retries = 0;
+
+// ---------- connection ----------
+
+function connect(hello) {
+  ws?.close();
+  const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`);
+  ws = socket;
+  let refused = false;
+  socket.onopen = () => socket.send(JSON.stringify(hello));
+  socket.onmessage = (e) => {
+    if (ws !== socket) return;
+    const m = JSON.parse(e.data);
+    if (m.t === 's') onSnapshot(m);
+    else if (m.t === 'room') onRoom(m);
+    else if (m.t === 'joined') onJoined(m);
+    else if (m.t === 'err') {
+      refused = true;
+      socket.close();
+      goHome(m.m);
+    }
+  };
+  socket.onclose = () => {
+    if (ws !== socket || refused) return;
+    if (!roomCode) return goHome('Could not reach the game server.');
+    if (++retries > 12) return goHome('Lost the connection to the game server.');
+    $('offline').hidden = false;
+    setTimeout(() => { if (ws === socket) connect(joinMessage(roomCode)); }, 1000);
+  };
+}
+
+const myName = () => $('name').value.trim();
+const joinMessage = (code) => ({
+  t: 'join', code, name: myName(), token: sessionStorage.getItem(`token-${code}`) ?? '',
+});
+const tell = (msg) => { if (ws?.readyState === 1) ws.send(JSON.stringify(msg)); };
+
+function onJoined(m) {
+  myId = m.id;
+  roomCode = m.code;
+  retries = 0;
+  sessionStorage.setItem(`token-${m.code}`, m.token);
+  history.replaceState(null, '', `?room=${m.code}`);
+  $('offline').hidden = true;
+  $('roomCode').textContent = m.code;
+  const local = ['localhost', '127.0.0.1'].includes(location.hostname);
+  $('localNote').hidden = !local;
+  if (local) {
+    $('localNote').textContent = m.lan
+      ? `You opened the game on localhost, so the invite link uses ${m.lan}. It only works for friends on your network.`
+      : 'You opened the game on localhost, so the invite link only works on this computer.';
+  }
+  $('copy').dataset.link = `${local && m.lan ? m.lan : location.origin}/?room=${m.code}`;
+  resetRound();
+}
+
+function goHome(message = '') {
+  roomCode = null;
+  room = null;
+  $('offline').hidden = true;
+  $('error').textContent = message;
+  history.replaceState(null, '', '/');
+  show('home');
+}
+
+function show(id) {
+  for (const s of ['home', 'lobby', 'play']) $(s).hidden = s !== id;
+}
+
+// ---------- menus ----------
+
+$('name').value = localStorage.getItem('name') ?? '';
+$('code').value = new URLSearchParams(location.search).get('room')?.slice(0, 4).toUpperCase() ?? '';
+($('name').value && $('code').value ? $('join') : $('name')).focus();
+
+function enter(hello) {
+  localStorage.setItem('name', myName());
+  $('error').textContent = '';
+  connect(hello);
+}
+$('create').onclick = () => enter({ t: 'create', name: myName() });
+$('joinForm').onsubmit = (e) => {
+  e.preventDefault();
+  const code = $('code').value.trim().toUpperCase();
+  if (code.length !== 4) $('error').textContent = 'Room codes are 4 letters.';
+  else enter(joinMessage(code));
+};
+$('start').onclick = () => tell({ t: 'start' });
+$('targets').onclick = (e) => { if (e.target.dataset.n) tell({ t: 'target', n: Number(e.target.dataset.n) }); };
+$('copy').onclick = async () => {
+  const { link } = $('copy').dataset;
+  try {
+    await navigator.clipboard.writeText(link);
+    $('copy').textContent = 'Copied';
+    setTimeout(() => { $('copy').textContent = 'Copy invite link'; }, 1500);
+  } catch {
+    // The clipboard is blocked on plain http, so let the player copy by hand.
+    prompt('Copy this link:', link);
+  }
+};
+const showMute = () => { $('mute').textContent = sound.isMuted() ? 'Sound off' : 'Sound on'; };
+$('mute').onclick = () => { sound.toggleMute(); showMute(); $('mute').blur(); };
+showMute();
+
+function playerRow(p) {
+  const li = document.createElement('li');
+  const swatch = document.createElement('span');
+  swatch.className = 'swatch';
+  swatch.style.background = COLORS[p.color];
+  li.append(swatch, p.name + (p.id === myId ? ' (you)' : ''));
+  return li;
+}
+
+function onRoom(m) {
+  const before = room?.state;
+  room = m;
+  if (m.state === 'lobby') {
+    resetRound();
+    const isHost = m.host === myId;
+    $('roster').replaceChildren(...m.players.map((p) => {
+      const li = playerRow(p);
+      if (p.id === m.host) {
+        const tag = document.createElement('small');
+        tag.textContent = 'host';
+        li.append(tag);
+      }
+      return li;
+    }));
+    for (const b of $('targets').querySelectorAll('button')) {
+      b.disabled = !isHost;
+      b.setAttribute('aria-pressed', String(Number(b.dataset.n) === m.target));
+    }
+    $('start').hidden = !isHost;
+    $('start').textContent = m.players.length > 1 ? 'Start' : 'Practice alone';
+    $('waiting').hidden = isHost;
+    show('lobby');
+    return;
+  }
+  show('play');
+  if (m.state === 'count' && before !== 'count') {
+    resetRound();
+    document.activeElement?.blur(); // so Space plants a rocket, not a button press
+  }
+  if (m.state === 'play' && before === 'count') sound.play('go');
+  if (['over', 'champion'].includes(m.state) && before === 'play' && m.winner) sound.play('win');
+  drawScores();
+}
+
+function drawScores() {
+  if (!room) return;
+  $('scores').replaceChildren(...room.players.map((p) => {
+    const li = playerRow(p);
+    const wins = document.createElement('b');
+    wins.textContent = `${p.wins}/${room.target}`;
+    li.append(wins);
+    const body = latest?.p.get(p.id);
+    if (!p.online || (body && !body.alive)) li.className = 'out';
+    return li;
+  }));
+}
+
+// ---------- input ----------
+
+const KEYS = {
+  ArrowUp: 1, KeyW: 1, ArrowRight: 2, KeyD: 2, ArrowDown: 3, KeyS: 3, ArrowLeft: 4, KeyA: 4,
+};
+let held = []; // most recent direction last, so it wins
+let tapped = 0; // a press shorter than one tick still counts
+let wantRocket = false;
+let padFire = false;
+
+addEventListener('keydown', (e) => {
+  sound.unlock();
+  if ($('play').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (KEYS[e.code]) {
+    e.preventDefault();
+    if (e.repeat) return;
+    held.push(e.code);
+    tapped = KEYS[e.code];
+  } else if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    if (!e.repeat) wantRocket = true;
+  }
+});
+addEventListener('keyup', (e) => { held = held.filter((k) => k !== e.code); });
+addEventListener('blur', () => { held = []; });
+addEventListener('pointerdown', () => sound.unlock());
+
+function readPad() {
+  for (const pad of navigator.getGamepads?.() ?? []) {
+    if (!pad) continue;
+    const [x = 0, y = 0] = pad.axes;
+    const down = (n) => pad.buttons[n]?.pressed;
+    const fire = !!(down(0) || down(1));
+    if (fire && !padFire) wantRocket = true;
+    padFire = fire;
+    if (down(12)) return 1;
+    if (down(15)) return 2;
+    if (down(13)) return 3;
+    if (down(14)) return 4;
+    if (Math.max(Math.abs(x), Math.abs(y)) > 0.5) {
+      return Math.abs(x) > Math.abs(y) ? (x > 0 ? 2 : 4) : (y > 0 ? 3 : 1);
+    }
+    return 0;
+  }
+  return 0;
+}
+
+// ---------- game state ----------
+
+let latest = null; // newest snapshot
+let snaps = []; // recent snapshots, for smooth drawing of everyone else
+let clockOffset = null; // local time minus server time
+let frameNo = 0;
+let grid = null;
+let me = null; // predicted position of this player
+let mePrev = null;
+let pending = []; // inputs the server hasn't confirmed yet
+let seq = 0;
+let particles = [];
+let shake = 0;
+let lastCount = 0;
+
+function resetRound() {
+  latest = null;
+  snaps = [];
+  clockOffset = null;
+  grid = null;
+  me = mePrev = null;
+  pending = [];
+  particles = [];
+  shake = 0;
+  lastCount = 0;
+  wantRocket = false;
+}
+
+const solid = (x, y) => grid[idx(x, y)] !== 0
+  || latest.r.some((r) => Math.round(r[1]) === x && Math.round(r[2]) === y);
+
+const canMove = () => latest && latest.st !== 'count' && me?.alive;
+
+function onSnapshot(m) {
+  if (m.g) grid = Array.from(m.g, Number);
+  if (!grid) return;
+  const wasAlive = latest ? [...latest.p.values()].filter((p) => p.alive).length : -1;
+  m.p = new Map(m.p.map(([id, x, y, dir, moving, alive, speed, rockets, range, kick, ack]) =>
+    [id, { id, x, y, dir, moving, alive, speed, rockets, range, kick, ack }]));
+  latest = m;
+
+  // Snapshots leave the server at a fixed rate. The earliest arrivals show the
+  // true offset; the slow creep upward follows a connection that gets worse.
+  m.at = frameNo++ * STEP;
+  const offset = performance.now() - m.at;
+  clockOffset = clockOffset === null ? offset : Math.min(offset, clockOffset + 0.3);
+  if (offset - clockOffset > 400) { // fell far behind (e.g. hidden tab), so start over
+    clockOffset = offset;
+    snaps = [];
+  }
+  snaps.push(m);
+  if (snaps.length > 30) snaps.shift();
+
+  // Take the server's word for where we were, then replay what it hasn't seen.
+  const mine = m.p.get(myId);
+  if (mine) {
+    seq = Math.max(seq, mine.ack); // after a page reload, carry on from the old count
+    pending =pending.filter((i) => i.s > mine.ack);
+    const old = me;
+    me = { ...mine };
+    if (canMove()) for (const i of pending) move(me, i.d, stepSize(me.speed), solid);
+    if (old?.alive) {
+      me.dir = old.dir;
+      me.moving = old.moving;
+      if (Math.hypot(old.x - me.x, old.y - me.y) > 1) mePrev = { x: me.x, y: me.y };
+    }
+    mePrev ??= { x: me.x, y: me.y };
+  }
+
+  for (const e of m.e) onEvent(e);
+  if (m.st === 'count') {
+    const n = Math.ceil(m.tm / TPS);
+    if (n !== lastCount && n > 0) sound.play('beep');
+    lastCount = n;
+  }
+  if (wasAlive !== [...m.p.values()].filter((p) => p.alive).length) drawScores();
+  drawHud();
+}
+
+function onEvent([type, x, y, id]) {
+  if (type !== 'crate') sound.play(type);
+  if (type === 'boom') shake = Math.min(shake + 5, 9);
+  if (type === 'crate') burst(x, y, ['#c98a3c', '#8a5522', '#e2aa5b'], 9);
+  if (type === 'pickup') burst(x, y, ['#ffffff', '#ffe14d'], 8);
+  if (type === 'slam') burst(x, y, ['#8ea1ae', '#c6d3db'], 6);
+  if (type === 'die') {
+    const p = room?.players.find((q) => q.id === id);
+    const color = COLORS[p?.color ?? 0];
+    burst(x, y, [color, color, '#1d3a52', '#ffffff'], 26);
+  }
+}
+
+function burst(x, y, colors, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, v = 40 + Math.random() * 170;
+    particles.push({
+      x: (x + 0.5) * T, y: (y + 0.5) * T, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+      life: 0.35 + Math.random() * 0.35, color: colors[i % colors.length],
+      size: PX * (1 + Math.floor(Math.random() * 3)),
+    });
+  }
+}
+
+/** One fixed step of our own input: send it, and act on it right away. */
+function localStep() {
+  const pad = readPad();
+  if (!latest || !latest.p.has(myId) || ws?.readyState !== 1) return;
+  const d = held.length ? KEYS[held.at(-1)] : tapped || pad;
+  tapped = 0;
+  const input = { t: 'i', s: ++seq, d, b: wantRocket ? 1 : 0 };
+  wantRocket = false;
+  tell(input);
+  pending.push(input);
+  if (pending.length > 90) pending.shift();
+  mePrev = { x: me.x, y: me.y };
+  me.moving = false;
+  if (canMove() && d) {
+    me.dir = d;
+    me.moving = true;
+    move(me, d, stepSize(me.speed), solid);
+  }
+}
+
+// ---------- HUD ----------
+
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
+
+function drawHud() {
+  const left = Math.max(0, Math.ceil((ROUND_TICKS - latest.k) / TPS));
+  setText($('clock'), left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'HULL BREACH');
+  $('clock').className = left ? '' : 'breach';
+
+  const mine = latest.p.get(myId);
+  const stats = mine
+    ? [['Rockets', mine.rockets], ['Range', mine.range], ['Speed', mine.speed + 1], ['Kick', mine.kick ? 'yes' : 'no']]
+    : [['Watching', 'you join next round']];
+  const key = JSON.stringify(stats);
+  if ($('stats').dataset.key !== key) {
+    $('stats').dataset.key = key;
+    $('stats').replaceChildren(...stats.map(([k, v]) => {
+      const li = document.createElement('li');
+      const b = document.createElement('b');
+      b.textContent = v;
+      li.append(`${k} `, b);
+      return li;
+    }));
+  }
+  setText($('banner'), bannerText());
+}
+
+function bannerText() {
+  if (latest.st === 'count') return String(Math.ceil(latest.tm / TPS) || '');
+  if (latest.st === 'play') return latest.k < TPS * 0.7 ? 'Launch!' : '';
+  if (room?.solo) return 'Practice over';
+  const w = room?.players.find((p) => p.id === room.winner);
+  if (!w) return 'Draw';
+  return latest.st === 'champion' ? `${w.name} wins the match!` : `${w.name} wins the round`;
+}
+
+// ---------- drawing ----------
+
+const board = $('board').getContext('2d');
+board.imageSmoothingEnabled = false;
+
+const lerp = (a, b, k) => a + (b - a) * k;
+
+/** The two snapshots around the moment we're drawing, and the blend between them. */
+function around(now) {
+  const t = now - clockOffset - INTERP_DELAY;
+  let i = snaps.length - 1;
+  while (i > 0 && snaps[i].at > t) i--;
+  const a = snaps[i], b = snaps[i + 1] ?? a;
+  return [a, b, a === b ? 0 : Math.max(0, Math.min(1, (t - a.at) / (b.at - a.at)))];
+}
+
+function drawFire(g, i, ttl, kind, now) {
+  const x = (i % W) * T, y = Math.floor(i / W) * T;
+  const age = 1 - ttl / FIRE_TICKS;
+  const swell = Math.min(1, age * 6 + 0.4) * Math.min(1, (1 - age) * 3);
+  const flicker = Math.floor(now / 50) % 2;
+  [['#f0532d', 14], ['#ffb02e', 10], ['#fff3c4', 5]].forEach(([color, width], n) => {
+    const w = Math.max(1, Math.round(width * swell) - (n === 1 ? flicker : 0)) * PX;
+    const o = Math.round((T - w) / 2);
+    g.fillStyle = color;
+    if (kind !== 2) g.fillRect(x, y + o, T, w);
+    if (kind !== 1) g.fillRect(x + o, y, w, T);
+  });
+}
+
+function draw(now, blend, dt) {
+  const g = board;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  if (!latest || !grid) {
+    g.clearRect(0, 0, W * T, H * T);
+    return;
+  }
+  shake = Math.max(0, shake - dt * 22);
+  if (shake && !calm.matches) {
+    g.translate(Math.round((Math.random() - 0.5) * shake), Math.round((Math.random() - 0.5) * shake));
+  }
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const c = grid[idx(x, y)];
+      const img = c === WALL ? sprites.wall : c === CRATE ? sprites.crate : sprites.floor[(x + y) % 2];
+      g.drawImage(img, x * T, y * T, T, T);
+    }
+  }
+
+  // Warn about the next tiles to be sealed off.
+  if (latest.k > ROUND_TICKS - 3 * TPS && latest.st === 'play') {
+    SPIRAL.slice(latest.br, latest.br + 4).forEach(([x, y], n) => {
+      g.fillStyle = `rgba(255,70,50,${(0.6 - n * 0.12) * (Math.floor(now / 120) % 2 ? 1 : 0.6)})`;
+      g.fillRect(x * T, y * T, T, T);
+    });
+  }
+
+  for (const [i, type] of latest.i) {
+    const bob = Math.round(Math.sin(now / 200 + i) * 1.5);
+    g.drawImage(sprites.items[type], (i % W) * T, Math.floor(i / W) * T + bob, T, T);
+  }
+
+  const [a, b, k] = around(now);
+  const colorOf = (id) => room?.players.find((p) => p.id === id)?.color ?? 0;
+
+  for (const [id, x, y, fuse, owner] of latest.r) {
+    const from = a.r.find((r) => r[0] === id), to = b.r.find((r) => r[0] === id);
+    const rx = from && to ? lerp(from[1], to[1], k) : x;
+    const ry = from && to ? lerp(from[2], to[2], k) : y;
+    const hot = fuse < TPS ? Math.floor(fuse / 3) % 2 : 0;
+    const img = sprites.rockets[colorOf(owner)][hot];
+    const jitter = fuse < TPS ? Math.round(Math.sin(now / 18) * 1.5) : 0;
+    const s = 1 + Math.sin(fuse / 4) * 0.05;
+    const w = Math.round(img.width * PX * s), h = Math.round(img.height * PX * s);
+    const cx = (rx + 0.5) * T + jitter, bottom = (ry + 1) * T - PX;
+    if (Math.floor(now / 70) % 2) {
+      g.fillStyle = '#ffb02e';
+      g.fillRect(Math.round(cx - PX), Math.round(bottom - PX), 2 * PX, 2 * PX);
+    }
+    g.drawImage(img, Math.round(cx - w / 2), Math.round(bottom - h), w, h);
+  }
+
+  for (const [i, ttl, kind] of latest.f) drawFire(g, i, ttl, kind, now);
+
+  const guys = [];
+  for (const p of latest.p.values()) {
+    if (!p.alive) continue;
+    if (p.id === myId && me) {
+      guys.push({ ...me, x: lerp(mePrev.x, me.x, blend), y: lerp(mePrev.y, me.y, blend) });
+    } else {
+      const from = a.p.get(p.id) ?? p, to = b.p.get(p.id) ?? p;
+      guys.push({ ...to, x: lerp(from.x, to.x, k), y: lerp(from.y, to.y, k) });
+    }
+  }
+  guys.sort((p, q) => p.y - q.y);
+  for (const p of guys) drawGuy(g, colorOf(p.id), p.dir, p.moving, now, (p.x + 0.5) * T, (p.y + 0.5) * T);
+  // Names go on after everyone is drawn, so no astronaut covers one.
+  g.font = '700 14px "Cascadia Mono", Consolas, Menlo, monospace';
+  g.textAlign = 'center';
+  g.lineJoin = 'round';
+  g.lineWidth = 4;
+  g.strokeStyle = '#10161c';
+  g.fillStyle = '#ffffff';
+  for (const p of guys) {
+    const name = room?.players.find((q) => q.id === p.id)?.name ?? '';
+    const x = Math.round((p.x + 0.5) * T), y = Math.round((p.y + 0.5) * T) - 43;
+    g.strokeText(name, x, y);
+    g.fillText(name, x, y);
+  }
+
+  // Point out your own astronaut while the countdown runs.
+  if (latest.st === 'count' && me) {
+    const x = (me.x + 0.5) * T, y = me.y * T - 40 + Math.round(Math.sin(now / 120) * 3);
+    g.fillStyle = '#ffffff';
+    for (let n = 0; n < 4; n++) g.fillRect(x - (4 - n) * PX, y + n * PX - 6, (4 - n) * 2 * PX, PX);
+  }
+
+  particles = particles.filter((p) => (p.life -= dt) > 0);
+  for (const p of particles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    g.fillStyle = p.color;
+    g.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+  }
+}
+
+const parade = $('parade').getContext('2d');
+parade.imageSmoothingEnabled = false;
+function drawParade(now) {
+  parade.clearRect(0, 0, 480, 84);
+  const time = calm.matches ? 0 : now;
+  COLORS.forEach((_, i) => {
+    const x = ((time / 14 + i * 68) % 544) - 32;
+    drawGuy(parade, i, 2, !calm.matches, time + i * 40, x, 54);
+  });
+}
+
+let lastFrame = performance.now();
+let bank = 0;
+function frame() {
+  // performance.now() rather than the rAF timestamp, to match snapshot arrival times.
+  const now = performance.now();
+  const elapsed = now - lastFrame;
+  lastFrame = now;
+  bank = Math.min(bank + elapsed, STEP * 5);
+  while (bank >= STEP) {
+    bank -= STEP;
+    localStep();
+  }
+  if (!$('play').hidden) draw(now, bank / STEP, Math.min(elapsed, 100) / 1000);
+  else if (!$('home').hidden) drawParade(now);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
