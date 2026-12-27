@@ -125,92 +125,228 @@ const SOUNDS = {
 
 // ---------- music ----------
 
-// An original calypso-style loop: 16 bars of 8 steps. '-' holds a note, '.' is silence.
-const BEAT = 0.17; // seconds per step
-const LEAD = `
-  E5 - G5 C6 - G5 E5 -   F5 - A5 C6 - A5 F5 -   D5 - G5 B5 - A5 G5 F5   E5 - G5 E5 - C5 . .
-  E5 - G5 C6 - G5 E5 -   F5 - A5 C6 - A5 F5 -   B5 - A5 G5 - F5 D5 -    C5 - E5 C5 - . . .
-  A5 . A5 C6 . A5 F5 .   G5 . G5 E5 . G5 C5 .   F5 . F5 D5 . F5 B4 .    E5 - D5 E5 - G5 - .
-  A5 . A5 C6 . D6 C6 A5  G5 . E5 G5 . C6 G5 .   F5 - E5 D5 - B4 D5 -    C5 - - . G4 . C5 .
-`.trim().split(/\s+/);
-const CHORDS = 'CFGC CFGC FCGC FCGC'.replaceAll(' ', '');
-const CHORD_NOTES = { C: ['C4', 'E4', 'G4'], F: ['C4', 'F4', 'A4'], G: ['B3', 'D4', 'G4'] };
-const BASS = { C: ['C3', 'G2', 'C3'], F: ['F2', 'C3', 'F2'], G: ['G2', 'D3', 'G2'] };
+// An original ambient drum and bass loop: 32 bars of 16 steps at 172 beats a minute.
+// Chords last two bars, called a slot here, so there are 16 slots of 32 steps.
+const BEAT = 60 / 172 / 4; // seconds per step
+const SLOT = 32;
+const CHORDS = 'F Em Dm Am F G Am Am F Em Dm Am Dm Em F G'.split(' ');
+const STEPS = CHORDS.length * SLOT;
+const CHORD_NOTES = { // bass root, then a soft jazzy voicing
+  F: ['F1', 'A3', 'C4', 'E4', 'G4'], Em: ['E1', 'G3', 'B3', 'D4', 'G4'],
+  Dm: ['D2', 'F3', 'A3', 'C4', 'E4'], Am: ['A1', 'G3', 'B3', 'C4', 'E4'],
+  G: ['G1', 'B3', 'D4', 'E4', 'G4'],
+};
+// Electric piano melody for the middle of the loop, as step:note within each slot.
+const MELODY = {
+  4: '0:E5 6:C5 12:G5 22:A5 28:G5', 5: '0:D5 6:B4 12:E5 24:D5',
+  6: '0:C5 6:E5 12:B5 22:G5 28:E5', 7: '4:D5 10:E5 16:C5 26:B4',
+  8: '0:E5 3:G5 6:C6 16:B5 22:G5', 9: '0:B5 6:G5 12:D5 24:E5',
+  10: '0:F5 3:A5 6:C6 16:A5 22:E5', 11: '0:G5 6:E5 12:B4 20:C5',
+};
+// [step, steps held, semitones above the root]
+const BASS = [[0, 3, 0], [3, 2, 0], [6, 2, 12], [10, 3, 0], [14, 2, 7],
+  [16, 2, 0], [19, 1, 0], [20, 2, 12], [22, 3, 0], [26, 2, 12], [28, 2, 7], [30, 2, 0]];
+// Two bars of breakbeat. Digits are loudness out of 9, and dots are silence.
+const KICK = '9.....5...9.....9..6......98....';
+const SNARE = '....9..3.2..9..3....9..3.3..9.42';
+const HAT = '5.3.5.3.5.3.5.325.3.5.3.5.325.3.';
+const CONGA = '...4..6....3.5.....4..6..5.3..6.';
+const FILL = '9..69.6.9.696789'; // snare roll for the last bar of a section
 
-const pitch = (note) => 440 * 2 ** (('C D EF G A B'.indexOf(note[0]) - 9) / 12 + Number(note[1]) - 4);
+function pitch(name) {
+  const semitone = 'C D EF G A B'.indexOf(name[0]);
+  return 440 * 2 ** ((semitone - 9) / 12 + Number(name[1]) - 4);
+}
 
 let musicMuted = localStorage.getItem('musicMuted') === '1';
 let musicOut = null;
+let reverb = null;
+let keysOut = null; // the electric piano, which also feeds the echo and reverb
 let musicTimer = null;
 let step = 0;
 let nextStep = 0; // when the next step is due, on the audio clock
+let echo = null;
+let pace = BEAT; // the current length of a step
 
-function note(type, frequency, volume, start, length) {
+/** A gain that jumps to `volume`, then fades out over `length`. */
+function fade(volume, start, length, ...outs) {
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(volume, start);
+  g.gain.exponentialRampToValueAtTime(0.0001, start + length);
+  for (const out of outs) g.connect(out);
+  return g;
+}
+
+function osc(type, frequency, start, length, out, detune = 0) {
   const o = ctx.createOscillator();
   o.type = type;
-  o.frequency.value = frequency;
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(volume, start);
-  g.gain.exponentialRampToValueAtTime(0.001, start + length);
-  o.connect(g).connect(musicOut);
+  o.frequency.setValueAtTime(frequency, start);
+  o.detune.value = detune;
+  o.connect(out);
   o.start(start);
   o.stop(start + length);
+  return o;
 }
 
-function shaker(volume, start) {
+function filter(type, frequency, q, out) {
+  const f = ctx.createBiquadFilter();
+  f.type = type;
+  f.frequency.value = frequency;
+  f.Q.value = q;
+  f.connect(out);
+  return f;
+}
+
+function hiss(type, frequency, q, volume, start, length, ...outs) {
   const s = ctx.createBufferSource();
   s.buffer = noise;
-  const f = ctx.createBiquadFilter();
-  f.type = 'highpass';
-  f.frequency.value = 6000;
+  s.connect(filter(type, frequency, q, fade(volume, start, length, ...outs)));
+  s.start(start, Math.random() * 0.5); // a different bit of noise each time, so hits vary
+  s.stop(start + length);
+}
+
+function drum(from, to, volume, start, length, ...outs) {
+  osc('sine', from, start, length, fade(volume, start, length, ...outs))
+    .frequency.exponentialRampToValueAtTime(to, start + length * 0.4);
+}
+
+function snare(level, t) {
+  if (level > 0.6) drum(260, 175, 0.2 * level, t, 0.12, musicOut);
+  hiss('bandpass', 2400, 0.6, 0.42 * level, t, level > 0.6 ? 0.17 : 0.07, musicOut);
+  hiss('highpass', 6000, 0.5, 0.12 * level, t, 0.1, musicOut, reverb);
+}
+
+/** A sine you feel, plus a filtered growl so small speakers can play it too. */
+function bass(frequency, t, length) {
+  const sub = ctx.createGain();
+  sub.gain.setValueAtTime(0.0001, t);
+  sub.gain.linearRampToValueAtTime(0.24, t + 0.01);
+  sub.gain.setValueAtTime(0.24, t + length * 0.7);
+  sub.gain.linearRampToValueAtTime(0.0001, t + length);
+  sub.connect(musicOut);
+  osc('sine', frequency, t, length, sub);
+
+  const growl = filter('lowpass', 900, 5, fade(0.13, t, length, musicOut));
+  growl.frequency.setValueAtTime(1100, t);
+  growl.frequency.exponentialRampToValueAtTime(180, t + length);
+  osc('sawtooth', frequency * 2, t, length, growl, -9);
+  osc('sawtooth', frequency * 2, t, length, growl, 9);
+}
+
+/** Slow, wide chord that swells in and overlaps the next one. */
+function pad(notes, t, length) {
   const g = ctx.createGain();
-  g.gain.setValueAtTime(volume, start);
-  g.gain.exponentialRampToValueAtTime(0.001, start + 0.05);
-  s.connect(f).connect(g).connect(musicOut);
-  s.start(start);
-  s.stop(start + 0.05);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(0.03, t + length * 0.3);
+  g.gain.setValueAtTime(0.03, t + length * 0.8);
+  g.gain.linearRampToValueAtTime(0.0001, t + length * 1.2);
+  g.connect(musicOut);
+  g.connect(reverb);
+  const f = filter('lowpass', 500, 0.7, g);
+  f.frequency.setValueAtTime(500, t);
+  f.frequency.linearRampToValueAtTime(1500, t + length * 0.6);
+  f.frequency.linearRampToValueAtTime(600, t + length * 1.2);
+  for (const n of notes) {
+    osc('sawtooth', n, t, length * 1.2, f, -8);
+    osc('sawtooth', n, t, length * 1.2, f, 8);
+  }
 }
 
-function playStep(n, t) {
-  const chord = CHORDS[Math.floor(n / 8)], beat = n % 8;
-  if (!'-.'.includes(LEAD[n])) {
-    let held = 1;
-    while (LEAD[n + held] === '-') held++;
-    note('square', pitch(LEAD[n]), 0.07, t, BEAT * (held + 0.6));
-  }
-  const accent = [0, 3, 6].indexOf(beat); // the 3-3-2 beat that makes it calypso
-  if (accent >= 0) {
-    note('triangle', pitch(BASS[chord][accent]), 0.22, t, BEAT * 2);
-    note('triangle', accent ? 900 : 700, 0.06, t, 0.05); // wood block
-  }
-  note('square', pitch(CHORD_NOTES[chord][n % 3]), 0.022, t, BEAT * 0.7);
-  shaker(beat % 2 ? 0.05 : 0.025, t);
+/** Electric piano: one sine bends another, brightly at first and then mellow. */
+function keys(frequency, volume, t, length) {
+  const voice = osc('sine', frequency, t, length, fade(volume, t, length, keysOut));
+  osc('sine', frequency * 2, t, length, fade(frequency * 1.6, t, length * 0.5, voice.frequency));
+  osc('sine', frequency * 7, t, 0.08, fade(volume * 0.15, t, 0.08, keysOut)); // the hammer
 }
 
+function playStep(n, due) {
+  const slot = Math.floor(n / SLOT), at = n % SLOT;
+  const chord = CHORD_NOTES[CHORDS[slot]].map(pitch);
+  const t = due + (n % 2 ? pace * 0.12 : 0); // a little swing
+  const calm = slot === 12 || slot === 13; // the drums thin out here, then build back up
+  const fill = (slot === 3 || slot === 11 || slot === 15) && at >= 16;
+  const level = (pattern, i = at) => (pattern[i] === '.' ? 0 : pattern[i] / 9);
+
+  if (at === 0) pad(chord.slice(1), t, pace * SLOT);
+  for (const [start, held, up] of BASS) {
+    if (start === at && !(calm && start % 16)) bass(chord[0] * 2 ** (up / 12), t, pace * held * (calm ? 4 : 0.95));
+  }
+  for (const s of (MELODY[slot] ?? '').split(' ')) {
+    const [start, name] = s.split(':');
+    if (name && Number(start) === at) keys(pitch(name), 0.1, t, 0.9);
+  }
+  if ([2, 5, 8, 13, 18, 21, 24, 29].includes(at)) keys(chord[1 + (n % 4)] * 2, 0.028, t, 0.45);
+
+  const kick = calm ? 0 : level(KICK), hit = fill ? level(FILL, at - 16) : calm ? 0 : level(SNARE);
+  if (kick) {
+    drum(165, 48, 0.5 * kick, t, 0.2, musicOut);
+    hiss('highpass', 3000, 0.5, 0.06 * kick, t, 0.012, musicOut);
+  }
+  if (hit) snare(fill ? hit * (0.45 + (at - 16) / 32) : hit, t);
+  if (level(HAT)) hiss('highpass', 8500, 0.7, 0.13 * level(HAT), t, at % 16 === 14 ? 0.12 : 0.035, musicOut);
+  if (level(CONGA)) drum(at % 3 ? 330 : 240, at % 3 ? 290 : 205, 0.13 * level(CONGA), t, 0.14, musicOut, reverb);
+  if (n === 0 || n === 4 * SLOT || n === 8 * SLOT) hiss('highpass', 5000, 0.5, 0.13, t, 1.6, musicOut, reverb);
+}
 /** Queue the steps due soon. Timers are too uneven to play each note on time. */
 function queueMusic() {
   if (ctx.state !== 'running') return;
   if (nextStep < ctx.currentTime) nextStep = ctx.currentTime + 0.05;
   while (nextStep < ctx.currentTime + 0.3) {
     playStep(step, nextStep);
-    step = (step + 1) % LEAD.length;
-    nextStep += BEAT;
+    step = (step + 1) % STEPS;
+    nextStep += pace;
   }
+}
+
+/** The sound of a big room: noise that dies away over two seconds. */
+function roomEcho() {
+  const length = ctx.sampleRate * 2;
+  const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / length) ** 3;
+  }
+  return buffer;
 }
 
 function startMusic() {
   if (!ctx || musicTimer !== null || musicMuted || document.hidden) return;
   musicOut = ctx.createGain(); // a new one each time, so notes cut off by stopMusic stay silent
-  musicOut.gain.value = 0.6;
+  musicOut.gain.value = 0.5;
   musicOut.connect(ctx.destination);
+  reverb = ctx.createConvolver();
+  reverb.buffer = roomEcho();
+  const reverbLevel = ctx.createGain();
+  reverbLevel.gain.value = 0.5;
+  reverb.connect(reverbLevel).connect(musicOut);
+  keysOut = ctx.createGain();
+  keysOut.connect(musicOut);
+  keysOut.connect(reverb);
+  echo = ctx.createDelay(1);
+  echo.delayTime.value = pace * 3;
+  const echoLevel = ctx.createGain();
+  echoLevel.gain.value = 0.35;
+  keysOut.connect(echo).connect(echoLevel).connect(musicOut);
+  echoLevel.connect(echo); // so each echo has a fainter one
+  step -= step % SLOT; // resume where a chord starts, or the pad would be missing
   musicTimer = setInterval(queueMusic, 60);
 }
-
 function stopMusic() {
   if (musicTimer === null) return;
   clearInterval(musicTimer);
   musicTimer = null;
   musicOut.disconnect();
+}
+
+/** Play faster for a showdown, or go back to normal. */
+export function setHurry(on) {
+  const next = on ? BEAT * 0.87 : BEAT;
+  if (next === pace) return;
+  pace = next;
+  if (musicTimer === null) return;
+  // Glide, because jumping the delay would click.
+  echo.delayTime.setValueAtTime(echo.delayTime.value, ctx.currentTime);
+  echo.delayTime.linearRampToValueAtTime(pace * 3, ctx.currentTime + 0.2);
 }
 
 export const isMusicMuted = () => musicMuted;

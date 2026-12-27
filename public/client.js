@@ -70,6 +70,7 @@ function onJoined(m) {
 }
 
 function goHome(message = '') {
+  sound.setHurry(false);
   roomCode = null;
   room = null;
   $('offline').hidden = true;
@@ -264,6 +265,7 @@ function resetRound() {
   shake = 0;
   lastCount = 0;
   wantRocket = wantThrow = false;
+  sound.setHurry(false);
 }
 
 const solid = (x, y) => grid[idx(x, y)] !== 0
@@ -277,6 +279,7 @@ function onSnapshot(m) {
   const wasAlive = latest ? [...latest.p.values()].filter((p) => p.alive).length : -1;
   m.p = new Map(m.p.map(([id, x, y, dir, moving, alive, speed, rockets, range, kick, ack]) =>
     [id, { id, x, y, dir, moving, alive, speed, rockets, range, kick, ack }]));
+  m.air ??= []; // a server started before throwing existed doesn't send it
   latest = m;
 
   // Snapshots leave the server at a fixed rate. The earliest arrivals show the
@@ -313,7 +316,10 @@ function onSnapshot(m) {
     if (n !== lastCount && n > 0) sound.play('beep');
     lastCount = n;
   }
-  if (wasAlive !== [...m.p.values()].filter((p) => p.alive).length) drawScores();
+  const alive = [...m.p.values()].filter((p) => p.alive).length;
+  if (wasAlive !== alive) drawScores();
+  // Only once others are out, or a two-player match would be fast from the start.
+  sound.setHurry(m.st === 'play' && m.p.size > 2 && alive === 2);
   drawHud();
 }
 
@@ -467,6 +473,28 @@ function drawFire(g, i, ttl, kind, now) {
   });
 }
 
+/** Mark the tile our next bomb goes on. It's faint while we can't drop one there. */
+function drawTarget(g, color, now) {
+  const x = Math.round(me.x), y = Math.round(me.y);
+  const placed = [...latest.r, ...latest.air].filter((r) => r[4] === myId).length;
+  const ready = placed < me.rockets && !latest.f.some(([i]) => i === idx(x, y))
+    && !latest.r.some((r) => Math.round(r[1]) === x && Math.round(r[2]) === y);
+  const left = x * T, top = y * T;
+  g.globalAlpha = ready ? 0.45 + Math.sin(now / 160) * 0.1 : 0.12;
+  g.fillStyle = color;
+  g.fillRect(left, top, T, T);
+  g.globalAlpha = ready ? 1 : 0.35;
+  // Corner brackets, which stay visible around the monkey.
+  for (const [fill, long, thick] of [['#10161c', 17, 7], [color, 15, 4]]) {
+    g.fillStyle = fill;
+    for (const [cx, cy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      g.fillRect(left + cx * (T - long), top + cy * (T - thick), long, thick);
+      g.fillRect(left + cx * (T - thick), top + cy * (T - long), thick, long);
+    }
+  }
+  g.globalAlpha = 1;
+}
+
 function draw(now, blend, dt) {
   const g = board;
   g.setTransform(1, 0, 0, 1, 0, 0);
@@ -495,6 +523,9 @@ function draw(now, blend, dt) {
     });
   }
 
+  const colorOf = (id) => room?.players.find((p) => p.id === id)?.color ?? 0;
+  if (latest.st === 'play' && me?.alive) drawTarget(g, COLORS[colorOf(myId)], now);
+
   for (const [i, type] of latest.i) {
     const bob = Math.round(Math.sin(now / 200 + i) * 1.5);
     g.drawImage(sprites.items[type], (i % W) * T, Math.floor(i / W) * T + bob, T, T);
@@ -513,7 +544,6 @@ function draw(now, blend, dt) {
   }
 
   const [a, b, k] = around(now);
-  const colorOf = (id) => room?.players.find((p) => p.id === id)?.color ?? 0;
 
   const bombIn = (snap, id) => snap.r.find((r) => r[0] === id) ?? snap.air.find((r) => r[0] === id);
   const bombs = [...latest.r, ...latest.air].map(([id, x, y, fuse, owner, z = 0]) => {
