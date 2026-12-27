@@ -1,5 +1,5 @@
 import {
-  W, H, TPS, WALL, CRATE, FIRE_TICKS, ROUND_TICKS, COLORS, SPIRAL, idx, stepSize, move,
+  W, H, TPS, WALL, CRATE, FIRE_TICKS, ROUND_TICKS, COLORS, SPIRAL, DX, DY, idx, stepSize, move,
 } from './shared.js';
 import { sprites, drawGuy, T, PX } from './sprites.js';
 import * as sound from './sound.js';
@@ -113,8 +113,13 @@ $('copy').onclick = async () => {
     prompt('Copy this link:', link);
   }
 };
-const showMute = () => { $('mute').textContent = sound.isMuted() ? 'Sound off' : 'Sound on'; };
+const musicButtons = document.querySelectorAll('.music'); // one on each screen
+const showMute = () => {
+  $('mute').textContent = sound.isMuted() ? 'Effects off' : 'Effects on';
+  for (const b of musicButtons) b.textContent = sound.isMusicMuted() ? 'Music off' : 'Music on';
+};
 $('mute').onclick = () => { sound.toggleMute(); showMute(); $('mute').blur(); };
+for (const b of musicButtons) b.onclick = () => { sound.toggleMusic(); showMute(); b.blur(); };
 showMute();
 
 function playerRow(p) {
@@ -182,11 +187,16 @@ const KEYS = {
 let held = []; // most recent direction last, so it wins
 let tapped = 0; // a press shorter than one tick still counts
 let wantRocket = false;
+let wantThrow = false;
 let padFire = false;
+let padThrow = false;
+let usingPad = false; // decides which buttons the hints name
+let throws = 0; // the hint on the board goes away once a player has the idea
 
 addEventListener('keydown', (e) => {
   sound.unlock();
   if ($('play').hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+  usingPad = false;
   if (KEYS[e.code]) {
     e.preventDefault();
     if (e.repeat) return;
@@ -195,6 +205,9 @@ addEventListener('keydown', (e) => {
   } else if (e.code === 'Space' || e.code === 'Enter') {
     e.preventDefault();
     if (!e.repeat) wantRocket = true;
+  } else if (e.code === 'KeyE') {
+    e.preventDefault();
+    if (!e.repeat) wantThrow = true;
   }
 });
 addEventListener('keyup', (e) => { held = held.filter((k) => k !== e.code); });
@@ -209,6 +222,10 @@ function readPad() {
     const fire = !!(down(0) || down(1));
     if (fire && !padFire) wantRocket = true;
     padFire = fire;
+    const toss = !!(down(2) || down(3));
+    if (toss && !padThrow) wantThrow = true;
+    padThrow = toss;
+    if (fire || toss || [12, 13, 14, 15].some(down) || Math.max(Math.abs(x), Math.abs(y)) > 0.5) usingPad = true;
     if (down(12)) return 1;
     if (down(15)) return 2;
     if (down(13)) return 3;
@@ -246,7 +263,7 @@ function resetRound() {
   particles = [];
   shake = 0;
   lastCount = 0;
-  wantRocket = false;
+  wantRocket = wantThrow = false;
 }
 
 const solid = (x, y) => grid[idx(x, y)] !== 0
@@ -302,6 +319,8 @@ function onSnapshot(m) {
 
 function onEvent([type, x, y, id]) {
   if (type !== 'crate') sound.play(type);
+  if (type === 'throw' && id === myId) throws++;
+  if (type === 'land') burst(x, y, ['#ead5a4', '#c4a566'], 6);
   if (type === 'boom') shake = Math.min(shake + 5, 9);
   if (type === 'crate') burst(x, y, ['#b99a3e', '#8a6c26', '#dcc262'], 9);
   if (type === 'pickup') burst(x, y, ['#ffffff', '#ffe14d'], 8);
@@ -330,8 +349,8 @@ function localStep() {
   if (!latest || !latest.p.has(myId) || ws?.readyState !== 1) return;
   const d = held.length ? KEYS[held.at(-1)] : tapped || pad;
   tapped = 0;
-  const input = { t: 'i', s: ++seq, d, b: wantRocket ? 1 : 0 };
-  wantRocket = false;
+  const input = { t: 'i', s: ++seq, d, b: wantRocket ? 1 : 0, h: wantThrow ? 1 : 0 };
+  wantRocket = wantThrow = false;
   tell(input);
   pending.push(input);
   if (pending.length > 90) pending.shift();
@@ -368,7 +387,36 @@ function drawHud() {
       return li;
     }));
   }
+  drawHints(mine);
   setText($('banner'), bannerText());
+}
+
+/** The controls, for whatever the player is using. Kick is listed once they have it. */
+function drawHints(mine) {
+  const hints = usingPad
+    ? [['Stick', 'move'], ['A', 'drop bomb'], ['X', 'throw bomb']]
+    : [['WASD / arrows', 'move'], ['Space', 'drop bomb'], ['E', 'throw bomb']];
+  if (mine?.kick) hints.push(['Walk into a bomb', 'kick it']);
+  const key = JSON.stringify(hints);
+  if ($('hints').dataset.key === key) return;
+  $('hints').dataset.key = key;
+  $('hints').replaceChildren(...hints.map(([button, what]) => {
+    const li = document.createElement('li');
+    const kbd = document.createElement('kbd');
+    kbd.textContent = button;
+    li.append(kbd, ` ${what}`);
+    return li;
+  }));
+}
+
+/** Is there a bomb under us or just ahead? The server picks the same way. */
+function canThrow() {
+  if (latest.st !== 'play' || !me?.alive) return false;
+  const x = Math.round(me.x), y = Math.round(me.y);
+  return latest.r.some((r) => {
+    const rx = Math.round(r[1]), ry = Math.round(r[2]);
+    return (rx === x && ry === y) || (rx === x + DX[me.dir] && ry === y + DY[me.dir]);
+  });
 }
 
 function bannerText() {
@@ -467,21 +515,31 @@ function draw(now, blend, dt) {
   const [a, b, k] = around(now);
   const colorOf = (id) => room?.players.find((p) => p.id === id)?.color ?? 0;
 
-  for (const [id, x, y, fuse, owner] of latest.r) {
-    const from = a.r.find((r) => r[0] === id), to = b.r.find((r) => r[0] === id);
-    const rx = from && to ? lerp(from[1], to[1], k) : x;
-    const ry = from && to ? lerp(from[2], to[2], k) : y;
+  const bombIn = (snap, id) => snap.r.find((r) => r[0] === id) ?? snap.air.find((r) => r[0] === id);
+  const bombs = [...latest.r, ...latest.air].map(([id, x, y, fuse, owner, z = 0]) => {
+    const from = bombIn(a, id), to = bombIn(b, id);
+    if (!from || !to) return { rx: x, ry: y, z, fuse, owner };
+    return {
+      rx: lerp(from[1], to[1], k), ry: lerp(from[2], to[2], k), z: lerp(from[5] ?? 0, to[5] ?? 0, k), fuse, owner,
+    };
+  });
+  const drawBomb = ({ rx, ry, z, fuse, owner }) => {
     const hot = fuse < TPS ? Math.floor(fuse / 3) % 2 : 0;
     const img = sprites.rockets[colorOf(owner)][hot];
     const jitter = fuse < TPS ? Math.round(Math.sin(now / 18) * 1.5) : 0;
     const s = 1 + Math.sin(fuse / 4) * 0.05;
     const w = Math.round(img.width * PX * s), h = Math.round(img.height * PX * s);
-    const cx = (rx + 0.5) * T + jitter, bottom = (ry + 1) * T - PX;
+    const cx = (rx + 0.5) * T + jitter, bottom = (ry + 1 - z) * T - PX;
+    if (z) {
+      g.fillStyle = 'rgba(0,0,0,0.3)';
+      g.fillRect(Math.round(cx - 5 * PX), Math.round((ry + 1) * T - 3 * PX), 10 * PX, 2 * PX);
+    }
     g.drawImage(img, Math.round(cx - w / 2), Math.round(bottom - h), w, h);
     // The lit end of the fuse.
     g.fillStyle = Math.floor(now / 70) % 2 ? '#ffb02e' : '#f0532d';
     g.fillRect(Math.round(cx + PX), Math.round(bottom - h), 2 * PX, 2 * PX);
-  }
+  };
+  for (const r of bombs) if (!r.z) drawBomb(r);
 
   for (const [i, ttl, kind] of latest.f) drawFire(g, i, ttl, kind, now);
 
@@ -497,6 +555,7 @@ function draw(now, blend, dt) {
   }
   guys.sort((p, q) => p.y - q.y);
   for (const p of guys) drawGuy(g, colorOf(p.id), p.dir, p.moving, now, (p.x + 0.5) * T, (p.y + 0.5) * T);
+  for (const r of bombs) if (r.z) drawBomb(r); // in the air, so above the monkeys
   // Names go on after everyone is drawn, so no monkey covers one.
   g.font = '700 14px "Cascadia Mono", Consolas, Menlo, monospace';
   g.textAlign = 'center';
@@ -509,6 +568,13 @@ function draw(now, blend, dt) {
     const x = Math.round((p.x + 0.5) * T), y = Math.round((p.y + 0.5) * T) - 43;
     g.strokeText(name, x, y);
     g.fillText(name, x, y);
+  }
+
+  if (throws < 3 && canThrow()) {
+    const x = Math.round((me.x + 0.5) * T), y = Math.max(16, Math.round((me.y + 0.5) * T) - 61);
+    g.fillStyle = '#ffd23f';
+    g.strokeText(`${usingPad ? 'X' : 'E'}: throw`, x, y);
+    g.fillText(`${usingPad ? 'X' : 'E'}: throw`, x, y);
   }
 
   // Point out your own monkey while the countdown runs.

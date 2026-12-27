@@ -220,7 +220,7 @@ wss.on('connection', (ws) => {
     }
 
     if (m.t === 'i') {
-      if (Number.isInteger(m.s) && [0, 1, 2, 3, 4].includes(m.d)) room.game?.input(me.id, m.s, m.d, m.b === 1);
+      if (Number.isInteger(m.s) && [0, 1, 2, 3, 4].includes(m.d)) room.game?.input(me.id, m.s, m.d, m.b === 1, m.h === 1);
     } else if (room.host === me && room.state === 'lobby') {
       if (m.t === 'start') room.startMatch();
       if (m.t === 'target' && [1, 3, 5].includes(m.n)) {

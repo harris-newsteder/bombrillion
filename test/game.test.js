@@ -106,6 +106,52 @@ test('kicked rockets slide until something stops them', () => {
   assert.equal(g.rockets[0].dir, 0);
 });
 
+const toss = (g, id, dir = 0) => { g.input(id, ++seq, dir, false, true); g.step(); };
+
+test('a thrown bomb clears walls, lands three tiles on, and waits to go off', () => {
+  const g = arena([1, 1], [13, 11]);
+  g.grid[idx(2, 1)] = WALL;
+  g.players.get(1).dir = 2;
+  press(g, 1, 0, true);
+  toss(g, 1);
+  assert.equal(g.rockets.length, 0);
+  assert.equal(g.flying.length, 1);
+  const { fuse } = g.flying[0];
+  press(g, 1, 0, true); // still counts towards the limit
+  assert.equal(g.rockets.length, 0);
+  assert.equal(g.flying[0].fuse, fuse);
+  run(g, 15);
+  assert.equal(g.flying.length, 0);
+  assert.deepEqual([g.rockets[0].x, g.rockets[0].y], [4, 1]);
+  run(g, FUSE);
+  assert.equal(g.rockets.length, 0);
+});
+
+test('a thrown bomb never lands in something solid or outside the arena', () => {
+  const taken = arena([1, 1], [13, 11]);
+  taken.players.get(1).dir = 2;
+  press(taken, 1, 0, true);
+  taken.grid[idx(4, 1)] = CRATE;
+  toss(taken, 1);
+  taken.grid[idx(5, 1)] = CRATE; // appears while the bomb is in the air
+  run(taken, 40);
+  assert.equal(taken.rockets[0].x, 6);
+
+  const edge = arena([12, 1], [1, 11]);
+  edge.players.get(1).dir = 2;
+  press(edge, 1, 0, true);
+  toss(edge, 1);
+  run(edge, 20);
+  assert.equal(edge.rockets[0].x, 13);
+
+  const stuck = arena([13, 1], [1, 11]);
+  stuck.players.get(1).dir = 2;
+  press(stuck, 1, 0, true);
+  toss(stuck, 1);
+  assert.equal(stuck.flying.length, 0);
+  assert.equal(stuck.rockets.length, 1);
+});
+
 test('last one standing wins, and dying together is a draw', () => {
   const win = arena([1, 1], [13, 11]);
   win.kill(win.players.get(2));

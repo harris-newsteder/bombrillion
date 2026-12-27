@@ -22,6 +22,7 @@
       </div>
       <p id="error" role="alert"></p>
     </form>
+    <button type="button" class="audio music">Music on</button>
   </main>
 
   <main id="lobby" class="screen" hidden>
@@ -40,9 +41,16 @@
       <button type="button" id="start" class="primary">Start</button>
       <p id="waiting" class="muted">Waiting for the host to start.</p>
     </div>
-    <p class="muted help">
-      Move with <kbd>WASD</kbd> or the arrow keys. Drop a coconut bomb with <kbd>Space</kbd>. Gamepads work too.
-    </p>
+    <table class="muted help">
+      <thead><tr><th></th><th>Keyboard</th><th>Gamepad</th></tr></thead>
+      <tbody>
+        <tr><th>Move</th><td><kbd>WASD</kbd> or arrows</td><td>Stick or D-pad</td></tr>
+        <tr><th>Drop a bomb</th><td><kbd>Space</kbd></td><td><kbd>A</kbd></td></tr>
+        <tr><th>Throw a bomb</th><td><kbd>E</kbd></td><td><kbd>X</kbd></td></tr>
+      </tbody>
+    </table>
+    <p class="muted help">Throw the bomb you're standing on, or the one in front of you. It flies over walls.</p>
+    <button type="button" class="audio music">Music on</button>
   </main>
 
   <main id="play" hidden>
@@ -56,8 +64,10 @@
     </div>
     <footer>
       <ul id="stats"></ul>
-      <button type="button" id="mute">Sound on</button>
+      <button type="button" class="audio music">Music on</button>
+      <button type="button" id="mute" class="audio">Effects on</button>
     </footer>
+    <ul id="hints" aria-label="Controls"></ul>
   </main>
 
   <div id="offline" role="status" hidden>Connection lost. Reconnecting…</div>

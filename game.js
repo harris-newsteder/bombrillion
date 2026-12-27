@@ -9,6 +9,7 @@ const CRATE_CHANCE = 0.8;
 const ITEM_CHANCE = 0.35;
 const ITEM_BAG = ['rocket', 'rocket', 'rocket', 'range', 'range', 'range', 'speed', 'speed', 'kick'];
 const SLIDE = 8 / TPS;
+const THROW = 3; // tiles a thrown bomb flies, or further if that spot is taken
 const MAX_CREDIT = 6;
 const MAX_QUEUE = 12;
 
@@ -18,6 +19,7 @@ export class Game {
     this.tick = 0;
     this.nextRocketId = 1;
     this.rockets = [];
+    this.flying = []; // thrown rockets in the air: they block nothing and can't go off
     this.fires = new Map(); // tile -> { ttl, kind, drop }
     this.items = new Map(); // tile -> type
     this.events = [];
@@ -50,10 +52,10 @@ export class Game {
     }]));
   }
 
-  input(id, seq, dir, fire) {
+  input(id, seq, dir, fire, toss = false) {
     const p = this.players.get(id);
     if (!p) return;
-    p.queue.push({ seq, dir, fire });
+    p.queue.push({ seq, dir, fire, toss });
     if (p.queue.length > MAX_QUEUE) p.ack = p.queue.shift().seq;
   }
 
@@ -70,6 +72,7 @@ export class Game {
     if (!active) return;
     this.tick++;
     for (const r of this.rockets) this.stepRocket(r);
+    this.stepFlying();
     this.burnDown();
     this.explode();
     if (this.result) return; // keep animating, but the outcome is settled
@@ -86,7 +89,7 @@ export class Game {
     // catch up after a gap without ever moving faster than real time overall.
     p.credit = Math.min(p.credit + 1, MAX_CREDIT);
     for (let n = 0; n < 3 && p.queue.length && p.credit >= 1; n++) {
-      const { seq, dir, fire } = p.queue.shift();
+      const { seq, dir, fire, toss } = p.queue.shift();
       p.credit--;
       p.ack = seq;
       p.moving = false;
@@ -99,15 +102,63 @@ export class Game {
       }
       this.pickUp(p);
       if (fire && !this.result) this.plant(p);
+      if (toss && !this.result) this.throwRocket(p);
     }
   }
 
   plant(p) {
     const x = Math.round(p.x), y = Math.round(p.y);
     if (this.rocketAt(x, y) || this.fires.has(idx(x, y))) return;
-    if (this.rockets.filter((r) => r.owner === p.id).length >= p.rockets) return;
+    const mine = (r) => r.owner === p.id;
+    if (this.rockets.filter(mine).length + this.flying.filter(mine).length >= p.rockets) return;
     this.rockets.push({ id: this.nextRocketId++, x, y, dir: 0, fuse: FUSE, owner: p.id, range: p.range });
     this.events.push(['plant', x, y]);
+  }
+
+  /** Throw the rocket under the player, or else the one just ahead of them. */
+  throwRocket(p) {
+    const x = Math.round(p.x), y = Math.round(p.y);
+    const r = this.rocketAt(x, y) ?? this.rocketAt(x + DX[p.dir], y + DY[p.dir]);
+    if (!r || !this.launch(r, p.dir, THROW)) return;
+    this.rockets = this.rockets.filter((q) => q !== r);
+    this.flying.push(r);
+    this.events.push(['throw', r.x, r.y, p.id]);
+  }
+
+  /** Aim a rocket at the first free tile from `first` onwards, or else a nearer one. */
+  launch(r, dir, first) {
+    const x = Math.round(r.x), y = Math.round(r.y);
+    const at = (n) => [x + DX[dir] * n, y + DY[dir] * n];
+    const inside = ([a, b]) => a > 0 && b > 0 && a < W - 1 && b < H - 1;
+    let dist = first;
+    while (inside(at(dist)) && this.solid(...at(dist))) dist++;
+    if (!inside(at(dist))) {
+      dist = first - 1;
+      while (dist > 0 && (!inside(at(dist)) || this.solid(...at(dist)))) dist--;
+      if (!dist) return false;
+    }
+    Object.assign(r, { x, y, dir: 0, flight: { x, y, dir, dist, t: 0, ticks: 6 + dist * 2 } });
+    return true;
+  }
+
+  stepFlying() {
+    for (const r of [...this.flying]) {
+      const f = r.flight;
+      const k = ++f.t / f.ticks;
+      r.x = f.x + DX[f.dir] * f.dist * k;
+      r.y = f.y + DY[f.dir] * f.dist * k;
+      if (k < 1) continue;
+      // Something may have filled the spot meanwhile, so bounce on, or else back.
+      if (this.solid(r.x, r.y)) {
+        const back = ((f.dir + 1) % 4) + 1;
+        if (this.launch(r, f.dir, 1) || this.launch(r, back, 1)) continue;
+      } else {
+        delete r.flight;
+        this.rockets.push(r);
+        this.events.push(['land', r.x, r.y]);
+      }
+      this.flying = this.flying.filter((q) => q !== r);
+    }
   }
 
   tryKick(p, dir) {
@@ -251,6 +302,10 @@ export class Game {
         p.id, p.x, p.y, p.dir, p.moving ? 1 : 0, p.alive ? 1 : 0,
         p.speed, p.rockets, p.range, p.kick ? 1 : 0, p.ack]),
       r: this.rockets.map((r) => [r.id, r2(r.x), r2(r.y), r.fuse, r.owner]),
+      air: this.flying.map((r) => {
+        const { t, ticks, dist } = r.flight, k = t / ticks;
+        return [r.id, r2(r.x), r2(r.y), r.fuse, r.owner, r2((3 + dist * 0.4) * k * (1 - k))]; // last: height
+      }),
       f: [...this.fires].map(([i, f]) => [i, f.ttl, f.kind]),
       i: [...this.items],
       br: this.breach,

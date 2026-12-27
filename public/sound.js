@@ -12,6 +12,7 @@ export function unlock() {
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
   }
   if (ctx.state === 'suspended') ctx.resume();
+  startMusic();
 }
 
 export const isMuted = () => muted;
@@ -102,6 +103,8 @@ function cry(pitches, length, volume, delay) {
 const SOUNDS = {
   plant: () => tone(260, 120, 0.1, 0.2, 0, 'triangle'), // hollow coconut knock
   kick: () => tone(120, 420, 0.12),
+  throw: () => tone(240, 760, 0.18, 0.2, 0, 'triangle'),
+  land: () => tone(200, 80, 0.12, 0.25, 0, 'triangle'),
   boom: () => { crash(0.5, 2200, 0.35); tone(130, 35, 0.35, 0.2, 0, 'triangle'); },
   pickup: () => { tone(520, 520, 0.07); tone(780, 780, 0.1, 0.08, 0.07); },
   die: () => { // monkey scream: ooh-ooh-EEEAAAH, a little different each time
@@ -119,6 +122,106 @@ const SOUNDS = {
   },
   win: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, f, 0.3, 0.2, i * 0.12, 'triangle')),
 };
+
+// ---------- music ----------
+
+// An original calypso-style loop: 16 bars of 8 steps. '-' holds a note, '.' is silence.
+const BEAT = 0.17; // seconds per step
+const LEAD = `
+  E5 - G5 C6 - G5 E5 -   F5 - A5 C6 - A5 F5 -   D5 - G5 B5 - A5 G5 F5   E5 - G5 E5 - C5 . .
+  E5 - G5 C6 - G5 E5 -   F5 - A5 C6 - A5 F5 -   B5 - A5 G5 - F5 D5 -    C5 - E5 C5 - . . .
+  A5 . A5 C6 . A5 F5 .   G5 . G5 E5 . G5 C5 .   F5 . F5 D5 . F5 B4 .    E5 - D5 E5 - G5 - .
+  A5 . A5 C6 . D6 C6 A5  G5 . E5 G5 . C6 G5 .   F5 - E5 D5 - B4 D5 -    C5 - - . G4 . C5 .
+`.trim().split(/\s+/);
+const CHORDS = 'CFGC CFGC FCGC FCGC'.replaceAll(' ', '');
+const CHORD_NOTES = { C: ['C4', 'E4', 'G4'], F: ['C4', 'F4', 'A4'], G: ['B3', 'D4', 'G4'] };
+const BASS = { C: ['C3', 'G2', 'C3'], F: ['F2', 'C3', 'F2'], G: ['G2', 'D3', 'G2'] };
+
+const pitch = (note) => 440 * 2 ** (('C D EF G A B'.indexOf(note[0]) - 9) / 12 + Number(note[1]) - 4);
+
+let musicMuted = localStorage.getItem('musicMuted') === '1';
+let musicOut = null;
+let musicTimer = null;
+let step = 0;
+let nextStep = 0; // when the next step is due, on the audio clock
+
+function note(type, frequency, volume, start, length) {
+  const o = ctx.createOscillator();
+  o.type = type;
+  o.frequency.value = frequency;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(volume, start);
+  g.gain.exponentialRampToValueAtTime(0.001, start + length);
+  o.connect(g).connect(musicOut);
+  o.start(start);
+  o.stop(start + length);
+}
+
+function shaker(volume, start) {
+  const s = ctx.createBufferSource();
+  s.buffer = noise;
+  const f = ctx.createBiquadFilter();
+  f.type = 'highpass';
+  f.frequency.value = 6000;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(volume, start);
+  g.gain.exponentialRampToValueAtTime(0.001, start + 0.05);
+  s.connect(f).connect(g).connect(musicOut);
+  s.start(start);
+  s.stop(start + 0.05);
+}
+
+function playStep(n, t) {
+  const chord = CHORDS[Math.floor(n / 8)], beat = n % 8;
+  if (!'-.'.includes(LEAD[n])) {
+    let held = 1;
+    while (LEAD[n + held] === '-') held++;
+    note('square', pitch(LEAD[n]), 0.07, t, BEAT * (held + 0.6));
+  }
+  const accent = [0, 3, 6].indexOf(beat); // the 3-3-2 beat that makes it calypso
+  if (accent >= 0) {
+    note('triangle', pitch(BASS[chord][accent]), 0.22, t, BEAT * 2);
+    note('triangle', accent ? 900 : 700, 0.06, t, 0.05); // wood block
+  }
+  note('square', pitch(CHORD_NOTES[chord][n % 3]), 0.022, t, BEAT * 0.7);
+  shaker(beat % 2 ? 0.05 : 0.025, t);
+}
+
+/** Queue the steps due soon. Timers are too uneven to play each note on time. */
+function queueMusic() {
+  if (ctx.state !== 'running') return;
+  if (nextStep < ctx.currentTime) nextStep = ctx.currentTime + 0.05;
+  while (nextStep < ctx.currentTime + 0.3) {
+    playStep(step, nextStep);
+    step = (step + 1) % LEAD.length;
+    nextStep += BEAT;
+  }
+}
+
+function startMusic() {
+  if (!ctx || musicTimer !== null || musicMuted || document.hidden) return;
+  musicOut = ctx.createGain(); // a new one each time, so notes cut off by stopMusic stay silent
+  musicOut.gain.value = 0.6;
+  musicOut.connect(ctx.destination);
+  musicTimer = setInterval(queueMusic, 60);
+}
+
+function stopMusic() {
+  if (musicTimer === null) return;
+  clearInterval(musicTimer);
+  musicTimer = null;
+  musicOut.disconnect();
+}
+
+export const isMusicMuted = () => musicMuted;
+export function toggleMusic() {
+  musicMuted = !musicMuted;
+  localStorage.setItem('musicMuted', musicMuted ? '1' : '0');
+  if (musicMuted) stopMusic();
+  else startMusic();
+}
+// Browsers slow timers down in hidden tabs, which would make the music stutter.
+document.addEventListener('visibilitychange', () => (document.hidden ? stopMusic() : startMusic()));
 
 export function play(name) {
   if (ctx && !muted && ctx.state === 'running') SOUNDS[name]?.();

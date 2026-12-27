@@ -42,10 +42,14 @@ single instance, because rooms live in memory.
 | --- | --- | --- |
 | Move | WASD or arrow keys | D-pad or left stick |
 | Drop a bomb | Space or Enter | A or B |
+| Throw a bomb | E | X or Y |
 
 ## Rules
 
 - Coconut bombs go off after 2.5 seconds and set off any bomb they reach.
+- Throw the bomb you're standing on, or the one in front of you. It flies three tiles,
+  over walls and crates, and further if that spot is taken. Its fuse waits while it's
+  in the air.
 - Crates can hide upgrades: extra bomb, longer range, more speed, or kick
   (walk into a bomb to slide it).
 - After 2 minutes the volcano erupts, and boulders close in from the edges.

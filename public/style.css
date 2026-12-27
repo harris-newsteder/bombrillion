@@ -63,6 +63,9 @@ canvas { image-rendering: pixelated; }
 .row button { flex: none; }
 .muted, label { color: var(--muted); font-size: 14px; }
 .help { text-align: center; max-width: 440px; }
+.help th { font-weight: 400; color: var(--text); text-align: left; }
+.help thead th { color: var(--muted); }
+.help th, .help td { padding: 3px 12px; text-align: left; }
 #create { margin-bottom: 12px; }
 #error { color: #ff9c8f; font-size: 14px; }
 #error:empty { display: none; }
@@ -95,7 +98,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 .swatch { width: 14px; height: 14px; flex: none; }
 
 #play {
-  --board: min(100vw - 24px, (100vh - 116px) * 15 / 13);
+  --board: min(100vw - 24px, (100vh - 150px) * 15 / 13);
   width: var(--board);
   min-height: 100vh;
   margin: 0 auto;
@@ -112,7 +115,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 #clock.breach { color: #ff7b6b; }
 #stats { display: flex; flex-wrap: wrap; gap: 2px 18px; flex: 1; font-size: 14px; color: var(--muted); }
 #stats b { color: var(--text); }
-#mute { padding: 4px 10px; font-size: 14px; }
+#hints { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 22px; font-size: 14px; color: var(--muted); }
+.audio { padding: 4px 10px; font-size: 14px; }
 
 #stage { position: relative; }
 #board { display: block; width: 100%; height: auto; }
