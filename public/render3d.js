@@ -1,13 +1,13 @@
 // The 3D view: a small WebGL2 renderer, and the models it draws, all made in code.
 // One unit is one tile. x runs right, y up, and z towards the viewer (the board's y).
-import { W, H, WALL, CRATE, FIRE_TICKS, COLORS } from './shared.js';
+import { W, H, WALL, CRATE, FIRE_TICKS, COLORS, HOP_RISE as HOP } from './shared.js';
 
 const SEE_THROUGH = { alpha: true, antialias: true, premultipliedAlpha: true };
 const FLOATS = 20; // per instance: a 4x4 matrix, then red, green, blue and glow
 // Glow values above 1 pick a pattern to draw instead.
 const WATER = 2, BRICK = 3, WOOD = 4, LAVA = 5, PAVING = 6;
 export const WALL_HEIGHT = 1; // of anything that blocks the view in first person
-const EYE = 0.52, HOP = 2.3; // eye level, and how much higher the top of a hop is
+const EYE = 0.52;
 
 // ---------- maths (4x4 matrices, stored by column) ----------
 
@@ -460,6 +460,49 @@ function maze(b, grid, falling) {
   b.put('ball', transform([2, 15, -36], [1.9, 1.3, 1.9]), '#ff5a1a', 1);
 }
 
+/** Stars circling a dizzy head. */
+function stars(b, x, y, z, now) {
+  for (let i = 0; i < 5; i++) {
+    const a = now / 170 + i * 1.257;
+    b.put('rock', transform([x + Math.cos(a) * 0.34, y + 0.04 * Math.sin(a * 2), z + Math.sin(a) * 0.34], cube(0.055), [a, a, 0]), '#ffe14d', 1);
+  }
+}
+
+/** Taller than the walls, so a hop can show where it is. */
+function gorilla(b, m, now, { moving, stunned, smashing }) {
+  const fur = '#2c2522', ink = '#0d0908', skin = '#5a4a43';
+  const stride = moving && !stunned ? Math.sin(now / 130) * 0.16 : 0;
+  b.at(m, 'ball', fur, [0, 0.6, 0], [0.35, 0.42, 0.27]);
+  b.at(m, 'ball', '#463a35', [0, 0.68, 0.13], [0.26, 0.25, 0.17]);
+  b.at(m, 'ball', '#8d9096', [0, 0.7, -0.12], [0.28, 0.3, 0.18]);
+  b.at(m, 'ball', fur, [0, 1.12, 0.1], [0.21, 0.23, 0.2]);
+  b.at(m, 'ball', fur, [0, 1.29, 0.04], [0.1, 0.13, 0.16]);
+  b.at(m, 'ball', skin, [0, 1.05, 0.23], [0.16, 0.13, 0.11]);
+  b.at(m, 'box', ink, [0, 1.185, 0.28], [0.32, 0.06, 0.1]);
+  b.at(m, 'ball', ink, [0, 0.98, 0.31], [0.12, 0.05, 0.04]);
+  for (const s of [-1, 1]) {
+    b.at(m, 'ball', stunned ? '#ffe9a0' : '#ff2a1a', [s * 0.075, 1.11, 0.31], [0.042, stunned ? 0.012 : 0.034, 0.03], undefined, 1);
+    b.at(m, 'cone', '#ffffff', [s * 0.06, 1.01, 0.335], [0.02, -0.075, 0.02], undefined, 0.5);
+    const lift = smashing ? 0.55 + 0.35 * Math.sin(now / 70 + s) : 0;
+    b.at(m, 'ball', fur, [s * 0.39, 0.74 + lift * 0.3, s * stride * 0.6 + lift * 0.12], [0.13, 0.27, 0.13], [0, 0, s * 0.15]);
+    b.at(m, 'ball', fur, [s * 0.42, 0.34 + lift, 0.08 + s * stride + lift * 0.25], [0.13, 0.22, 0.14]);
+    b.at(m, 'ball', skin, [s * 0.42, 0.14 + lift * 1.4, 0.13 + s * stride + lift * 0.3], [0.12, 0.11, 0.13]);
+    b.at(m, 'ball', fur, [s * 0.18, 0.2, -s * stride], [0.14, 0.22, 0.16]);
+  }
+}
+
+/** Someone who is out: drawn with the glass, so you can see through them. */
+function ghost(solids, glass, guy, now) {
+  const m = transform([guy.x, 0.95 + Math.sin(now / 400 + guy.x) * 0.07, guy.y], cube(1), [guy.lean ?? -0.4, TURN[guy.dir], 0]);
+  glass.at(m, 'ball', '#dff4ff', [0, 0.1, 0], [0.27, 0.27, 0.25]);
+  glass.at(m, 'cone', COLORS[guy.color], [0, 0.05, 0], [0.24, -0.6, 0.22]);
+  for (const s of [-1, 1]) {
+    glass.at(m, 'ball', '#dff4ff', [s * 0.27, 0.13, 0], cube(0.09));
+    solids.at(m, 'ball', '#ff5a4a', [s * 0.09, 0.13, 0.23], [0.045, 0.06, 0.03], [0, 0, s * 0.5], 1);
+  }
+  solids.at(m, 'ball', '#10161c', [0, -0.02, 0.24], [0.05, 0.07 + 0.02 * Math.sin(now / 200), 0.02]);
+}
+
 function fire(b, x, z, ttl, kind, now) {
   const age = 1 - ttl / FIRE_TICKS;
   const swell = Math.min(1, age * 6 + 0.4) * Math.min(1, (1 - age) * 3);
@@ -649,6 +692,7 @@ export function createBoard(canvas) {
   const sunCamera = sunCameraFor([7, 0, 6], 11.5, 11.5);
   const scenery = new Batch(), moving = new Batch(), balls = new Batch(), rollers = new Rollers();
   let builtFrom = null;
+  let beastYaw = 0;
   let builtFirst = false; // was the scenery last built for first person?
   let falling = new Map(); // boulders still in the air: tile -> seconds left
 
@@ -676,7 +720,7 @@ export function createBoard(canvas) {
     /** The volcano hit a tile, so show the boulder coming down. */
     drop(x, y) { falling.set(y * W + x, 0.16); builtFrom = null; },
 
-    draw({ grid, guys, bombs, fires, items, target, warnings, particles, shake, now, dt, first = null }) {
+    draw({ grid, guys, bombs, fires, items, target, warnings, particles, shake, now, dt, first = null, beast = null }) {
       let landed = false;
       for (const [i, left] of falling) {
         if (left - dt > 0) falling.set(i, left - dt);
@@ -712,7 +756,22 @@ export function createBoard(canvas) {
       for (const { x, y, color, size, age } of particles) {
         moving.put('box', transform([x, 0.3 + age * (1 - age) * 5, y], cube(size), [age * 9, age * 7, 0]), color, 0.25);
       }
-      for (const guy of guys) rollers.draw(moving, balls, first ? { ...guy, lean: 0 } : guy, now, dt);
+      for (const g of guys) {
+        const guy = first ? { ...g, lean: 0 } : g;
+        if (guy.ghost) {
+          ghost(moving, balls, guy, now);
+          continue;
+        }
+        rollers.draw(moving, balls, guy, now, dt);
+        if (guy.stunned) stars(moving, guy.x, 1.12, guy.y, now);
+      }
+      if (beast) {
+        const gap = TURN[beast.dir] - beastYaw;
+        beastYaw += Math.atan2(Math.sin(gap), Math.cos(gap)) * Math.min(1, dt * 9);
+        const m = multiply(transform([beast.x, 0, beast.y], cube(1), [first ? 0 : -0.45, 0, 0]), transform([0, 0, 0], cube(1), [0, beastYaw, 0]));
+        gorilla(moving, m, now, beast);
+        if (beast.stunned) stars(moving, beast.x, 1.5, beast.y, now);
+      }
       rollers.keep(new Set(guys.map((g) => g.id)));
       renderer.upload(moving);
       renderer.upload(balls);
@@ -725,12 +784,13 @@ export function createBoard(canvas) {
         eye = [first.x - Math.sin(first.yaw) * back, EYE + first.height * HOP, first.y + Math.cos(first.yaw) * back];
         const pitch = first.pitch - first.height * 0.42; // look down over the walls
         const ahead = [Math.sin(first.yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(first.yaw) * Math.cos(pitch)];
-        vp = multiply(perspective(1.35, W / H, 0.04, 90), lookAt(eye, eye.map((n, i) => n + ahead[i])));
+        const tilt = transform([0, 0, 0], cube(1), [0, 0, first.tilt ?? 0]);
+        vp = multiply(perspective(1.35, W / H, 0.04, 90), multiply(tilt, lookAt(eye, eye.map((n, i) => n + ahead[i]))));
       }
       const camera = shake ? multiply(transform([jolt(), jolt(), 0]), vp) : vp;
       renderer.render({
         camera, eye, sunCamera, batches: [scenery, moving], balls, time: now / 1000,
-        night: first ? 1 : 0, haze: first ? 0.21 - 0.165 * first.height : 0,
+        night: first ? 1 : 0, haze: first ? 0.21 - 0.165 * first.height + 0.6 * (first.dark ?? 0) : 0,
         // Blast centres light their surroundings, the freshest ones first.
         fires: fires.filter((f) => !f.kind).sort((a, b) => b.ttl - a.ttl).map((f) => [f.x, 0.7, f.y, f.ttl / FIRE_TICKS]),
       });

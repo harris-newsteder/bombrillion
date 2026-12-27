@@ -91,6 +91,7 @@ test('rockets set each other off', () => {
 
 test('a player holds only as many rockets as they own', () => {
   const g = arena([1, 1], [13, 11]);
+  g.players.get(1).rockets = 1;
   press(g, 1, 0, true);
   for (let i = 0; i < 15; i++) press(g, 1, 2, true);
   assert.equal(g.rockets.length, 1);
@@ -111,7 +112,7 @@ const toss = (g, id, dir = 0) => { g.input(id, ++seq, dir, false, true); g.step(
 test('a thrown bomb clears walls, lands three tiles on, and waits to go off', () => {
   const g = arena([1, 1], [13, 11]);
   g.grid[idx(2, 1)] = WALL;
-  g.players.get(1).dir = 2;
+  Object.assign(g.players.get(1), { dir: 2, rockets: 1 });
   press(g, 1, 0, true);
   toss(g, 1);
   assert.equal(g.rockets.length, 0);
@@ -155,8 +156,9 @@ test('a thrown bomb never lands in something solid or outside the arena', () => 
 test('a hop stays on the spot, needs a rest, and shows in the snapshot', () => {
   const g = arena([1, 1], [13, 11]);
   const p = g.players.get(1);
-  const hold = () => { g.input(1, ++seq, 2, false, false, true); g.step(); };
-  hold();
+  const hold = () => { g.input(1, ++seq, 2, false, false, false); g.step(); };
+  g.input(1, ++seq, 0, false, false, true);
+  g.step();
   assert.ok(g.events.some(([type]) => type === 'hop'));
   let top = 0;
   for (let i = 1; i < HOP_TICKS; i++) { hold(); top = Math.max(top, hopHeight(p.hop)); }
@@ -176,6 +178,114 @@ test('a player can face, and throw, a different way from how they move', () => {
   assert.equal(g.players.get(1).dir, 1);
   run(g, 20);
   assert.deepEqual([g.rockets[0].x, g.rockets[0].y], [5, 2]);
+});
+
+test('a thrown bomb stuns the player it hits, and bounces off', () => {
+  const g = arena([1, 1], [3, 1], [13, 11]);
+  g.players.get(1).dir = 2;
+  press(g, 1, 0, true);
+  toss(g, 1);
+  for (let i = 0; i < 30 && !g.players.get(2).stun; i++) g.step();
+  const p = g.players.get(2);
+  assert.ok(p.stun > 0);
+  g.input(2, ++seq, 2, true); // too dizzy to move or drop a bomb
+  g.step();
+  assert.equal(p.x, 3);
+  run(g, 20);
+  assert.equal(g.rockets.length, 1);
+  assert.ok(g.rockets[0].x < 3);
+  for (let i = 0; i < 40; i++) press(g, 2, 2);
+  assert.ok(p.x > 3, 'it wears off');
+});
+
+/** An arena with the Gorilla already awake at a spot. */
+function jungle(at, ...spots) {
+  const g = arena(...spots);
+  g.tick = 1000;
+  g.releaseGorilla();
+  Object.assign(g.gorilla, { x: at[0], y: at[1], stun: 0 });
+  return g;
+}
+
+test('the Gorilla goes to a noise, through crates, and catches players', () => {
+  const g = jungle([1, 1], [13, 11], [13, 1]);
+  g.grid[idx(1, 2)] = g.grid[idx(2, 1)] = CRATE; // shut in
+  g.noise(1, 5, 14);
+  for (let i = 0; i < 200 && !(g.gorilla.x === 1 && g.gorilla.y === 5); i++) g.step();
+  assert.deepEqual([g.gorilla.x, g.gorilla.y], [1, 5]);
+  assert.equal(g.grid[idx(1, 2)], EMPTY);
+
+  const hunt = jungle([1, 1], [5, 1], [13, 11]);
+  run(hunt, 60);
+  assert.equal(hunt.players.get(1).alive, false);
+  assert.equal(hunt.players.get(2).alive, true);
+});
+
+const leap = (g, id, dir) => { g.input(id, ++seq, dir, false, false, true); g.step(); };
+
+test('a leap clears a crate or a pillar, and needs somewhere to land', () => {
+  const g = arena([1, 1], [13, 11]), p = g.players.get(1);
+  g.grid[idx(2, 1)] = CRATE;
+  leap(g, 1, 2);
+  for (let i = 0; i < 10; i++) press(g, 1, 2, true);
+  assert.equal(g.rockets.length, 0, 'no bombs from the air');
+  for (let i = 0; i < HOP_TICKS - 10; i++) press(g, 1, 0);
+  assert.deepEqual([p.x, p.y, p.leap], [3, 1, 0]);
+
+  const shut = arena([1, 1], [13, 11]);
+  for (const x of [2, 3, 4]) shut.grid[idx(x, 1)] = CRATE;
+  leap(shut, 1, 2);
+  for (let i = 0; i < HOP_TICKS; i++) press(shut, 1, 0);
+  assert.equal(shut.players.get(1).x, 1);
+});
+
+test('a cornered player can leap over the Gorilla and get away', () => {
+  const g = jungle([2.2, 1], [1, 1], [13, 11]);
+  g.grid[idx(1, 2)] = CRATE;
+  g.gorilla.next = [2, 1];
+  leap(g, 1, 2);
+  for (let i = 0; i < 120; i++) press(g, 1, 2);
+  assert.equal(g.players.get(1).alive, true);
+  assert.ok(g.players.get(1).x > g.gorilla.x + 2);
+});
+
+test('a bomb thrown at the Gorilla stuns it and goes past it', () => {
+  const g = jungle([3, 1], [1, 1], [13, 11]);
+  g.players.get(1).dir = 2;
+  g.input(1, ++seq, 0, true, true);
+  run(g, 25);
+  assert.ok(g.gorilla.stun > 0);
+  assert.equal(g.players.get(1).alive, true);
+  assert.ok(g.rockets[0].x > g.gorilla.x);
+});
+
+test('a blast stuns the Gorilla, and a stunned Gorilla is harmless', () => {
+  const g = jungle([1, 1], [2, 1], [13, 11]);
+  g.fires.set(idx(1, 1), { ttl: 2, kind: 0, drop: null });
+  run(g, 60);
+  assert.ok(g.gorilla.stun > 0);
+  assert.equal(g.players.get(1).alive, true);
+});
+
+test('the Gorilla is slower than the slowest player', () => {
+  const g = jungle([1, 1], [5, 1], [13, 11]);
+  for (let i = 0; i < 50; i++) press(g, 1, 2);
+  assert.equal(g.players.get(1).alive, true);
+});
+
+test('ghosts drift through walls, and a screech darkens only players nearby', () => {
+  const g = arena([1, 2], [3, 3], [13, 11], [13, 1]);
+  g.kill(g.players.get(1));
+  for (let i = 0; i < 11; i++) press(g, 1, 2);
+  const ghost = g.players.get(1);
+  assert.ok(ghost.x > 2.9); // straight through the pillar at 2,2
+  press(g, 1, 0, true);
+  assert.equal(g.rockets.length, 0);
+  assert.ok(g.players.get(2).darkUntil > g.tick);
+  assert.equal(g.players.get(3).darkUntil, 0);
+  const until = g.players.get(2).darkUntil;
+  press(g, 1, 0, true); // needs a rest first
+  assert.equal(g.players.get(2).darkUntil, until);
 });
 
 test('last one standing wins, and dying together is a draw', () => {

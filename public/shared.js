@@ -79,21 +79,58 @@ export function move(p, dir, dist, solid) {
 export const HOP_TICKS = 24; // time in the air
 export const HOP_REST = 24; // then this long before the next hop
 
+export const HOP_RISE = 2.3; // tiles, at the top
+const GHOST_STEP = 5.5 / TPS;
+
 /** How far through its arc a hop is, from 0 on the ground to 1 at the top. */
 export function hopHeight(hop) {
   const t = (HOP_TICKS + HOP_REST - hop) / HOP_TICKS;
   return hop > HOP_REST ? 4 * t * (1 - t) : 0;
 }
 
+/** Where a leap from p in direction d comes down: two tiles on, or three, or 0 if neither is free. */
+export function leapTarget(p, d, solid) {
+  for (const far of [2, 3]) {
+    const x = Math.round(p.x) + DX[d] * far, y = Math.round(p.y) + DY[d] * far;
+    if (x > 0 && y > 0 && x < W - 1 && y < H - 1 && !solid(x, y)) return idx(x, y);
+  }
+  return 0;
+}
+
 /**
  * Apply one input to a player: d is the direction to move, j asks for a hop, and
- * f is the way to face, if that isn't the way they're moving. p.hop counts down.
+ * f is the way to face, if that isn't the way they're moving. p.hop and p.stun count
+ * down. A hop while moving is a leap over whatever is ahead, and p.leap is the tile
+ * it will land on. Players who are out are ghosts, and drift through everything.
  */
 export function advance(p, { d, j, f }, solid) {
   p.moving = false;
+  if (!p.alive) {
+    if (d) {
+      p.moving = true;
+      p.x = Math.max(1, Math.min(W - 2, p.x + DX[d] * GHOST_STEP));
+      p.y = Math.max(1, Math.min(H - 2, p.y + DY[d] * GHOST_STEP));
+    }
+    p.dir = f || d || p.dir;
+    return;
+  }
   if (p.hop) p.hop--;
-  else if (j) p.hop = HOP_TICKS + HOP_REST;
-  if (d && p.hop <= HOP_REST) { // hops are on the spot
+  if (p.leap) {
+    const left = p.hop - HOP_REST + 1; // ticks, counting this one
+    const x = p.leap % W, y = Math.floor(p.leap / W);
+    p.x = left > 1 ? p.x + (x - p.x) / left : x;
+    p.y = left > 1 ? p.y + (y - p.y) / left : y;
+    if (left <= 1) p.leap = 0;
+  }
+  if (p.stun) {
+    p.stun--;
+    return;
+  }
+  if (!p.hop && j) {
+    p.hop = HOP_TICKS + HOP_REST;
+    p.leap = d ? leapTarget(p, d, solid) : 0;
+  }
+  if (d && p.hop <= HOP_REST && !p.leap) { // no steering in the air
     p.dir = d;
     p.moving = true;
     move(p, d, stepSize(p.speed), solid);

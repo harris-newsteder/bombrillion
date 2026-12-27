@@ -234,7 +234,27 @@ const item = (type) => art(16, 16, (r) => {
   ITEM_ART[type](r);
 });
 
+// The Gorilla: 20 x 20.
+const gorilla = outlined(art(20, 20, (r) => {
+  const fur = '#3a312d', light = '#5a4d47', skin = '#7d6a60';
+  r(fur, 4, 7, 12, 10);
+  r(fur, 1, 8, 4, 10);
+  r(fur, 15, 8, 4, 10);
+  r(fur, 5, 16, 4, 4);
+  r(fur, 11, 16, 4, 4);
+  r(light, 6, 10, 8, 5);
+  r(fur, 5, 0, 10, 9);
+  r(skin, 6, 3, 8, 5);
+  r(INK, 6, 2, 8, 1);
+  r('#ff2a1a', 7, 3, 2, 2);
+  r('#ff2a1a', 11, 3, 2, 2);
+  r(INK, 7, 6, 6, 1);
+  r('#ffffff', 7, 6);
+  r('#ffffff', 12, 6);
+}));
+
 export const sprites = {
+  gorilla,
   floor: [floor(false), floor(true)],
   jungle,
   tiki,

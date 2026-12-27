@@ -15,7 +15,7 @@ The name is a joke on "krillion". It was first called Rocket Guy, in a folder na
   **3D off** option and the fallback, so anything new on the board needs drawing in both.
 - First person is the default view, and is a room setting so that it's fair. Don't let
   anything on screen show living players what they couldn't see (names are hidden behind
-  walls). Players who are out watch from above.
+  walls). Ghosts may see over the walls.
 - Plain JavaScript, no build step. `ws` is the only dependency.
 - Hosting: GitHub, auto-deploying `main` to DigitalOcean App Platform as a Web
   Service. Run command `npm start`; the port comes from `PORT`.

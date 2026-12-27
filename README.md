@@ -41,9 +41,10 @@ single instance, because rooms live in memory.
 | Action | Keyboard | Gamepad |
 | --- | --- | --- |
 | Move | WASD or arrow keys | D-pad or left stick |
-| Drop a bomb | Space or Enter | A or B |
-| Throw a bomb | E | X |
-| Hop to peek over the boxes | Q | Y |
+| Drop a bomb | Click or Enter | A or B |
+| Throw a bomb | E or right-click | X |
+| Hop to peek over the boxes | Space, standing still | Y |
+| Leap over what's ahead | Space, while moving | Y |
 | Look around, in first person | Mouse, or left and right arrows | Right stick |
 
 In first person, click the game to look with the mouse and Esc to let it go. While the
@@ -55,6 +56,16 @@ mouse is captured, left-click drops a bomb and right-click throws one.
 - Throw the bomb you're standing on, or the one in front of you. It flies three tiles,
   over walls and crates, and further if that spot is taken. Its fuse waits while it's
   in the air.
+- A leap clears one or two tiles of anything: crates, bombs, pillars or the Gorilla. It
+  needs a free tile to land on, or it's just a hop. Leaping over the Gorilla confuses it.
+- A thrown bomb that hits someone bounces off and stuns them for a second.
+- The Gorilla is let loose after 15 seconds. It heads for the loudest noise it can hear,
+  smashes through crates, and catches anyone it touches. Rolling, hopping, bombs and
+  blasts all make noise, and standing still makes none. It's slower than any player.
+  A blast stuns it for 4 seconds, and a thrown bomb for 2.
+- Players who are out become ghosts, who drift through walls. Every 10 seconds a ghost
+  can screech (the button for dropping a bomb), which puts out the light of anyone
+  within about two tiles for 4 seconds. The Gorilla hears it too.
 - The host picks the view for the whole room: first person, or from above.
 - A hop lasts under a second. You can't move during it, everyone can see you, and
   blasts still hit you.

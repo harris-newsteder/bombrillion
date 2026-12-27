@@ -101,7 +101,20 @@ function cry(pitches, length, volume, delay) {
   }
 }
 
+function roar() {
+  cry([170, 260, 230, 80], 1.2, 0.9, 0);
+  cry([85, 130, 110, 45], 1.3, 0.9, 0.03);
+  crash(1, 700, 0.35);
+}
+
 const SOUNDS = {
+  roar,
+  gorilla: roar,
+  stomp: () => { crash(0.22, 220, 0.9); tone(70, 32, 0.25, 0.5, 0, 'sine'); },
+  smash: () => { crash(0.35, 2600, 0.5); tone(140, 50, 0.2, 0.3, 0, 'triangle'); },
+  squash: () => { crash(0.5, 500, 0.7); roar(); },
+  bonk: () => { tone(760, 280, 0.14, 0.3, 0, 'triangle'); tone(1100, 500, 0.3, 0.06, 0.08, 'sine'); },
+  screech: () => cry([1100, 2100, 1800, 2300, 1300], 1.1, 0.5, 0),
   plant: () => tone(260, 120, 0.1, 0.2, 0, 'triangle'), // hollow coconut knock
   kick: () => tone(120, 420, 0.12),
   hop: () => tone(180, 520, 0.22, 0.16, 0, 'triangle'),
