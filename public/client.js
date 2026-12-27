@@ -154,7 +154,7 @@ function onRoom(m) {
   show('play');
   if (m.state === 'count' && before !== 'count') {
     resetRound();
-    document.activeElement?.blur(); // so Space plants a rocket, not a button press
+    document.activeElement?.blur(); // so Space drops a bomb, not a button press
   }
   if (m.state === 'play' && before === 'count') sound.play('go');
   if (['over', 'champion'].includes(m.state) && before === 'play' && m.winner) sound.play('win');
@@ -303,13 +303,13 @@ function onSnapshot(m) {
 function onEvent([type, x, y, id]) {
   if (type !== 'crate') sound.play(type);
   if (type === 'boom') shake = Math.min(shake + 5, 9);
-  if (type === 'crate') burst(x, y, ['#c98a3c', '#8a5522', '#e2aa5b'], 9);
+  if (type === 'crate') burst(x, y, ['#b99a3e', '#8a6c26', '#dcc262'], 9);
   if (type === 'pickup') burst(x, y, ['#ffffff', '#ffe14d'], 8);
-  if (type === 'slam') burst(x, y, ['#8ea1ae', '#c6d3db'], 6);
+  if (type === 'slam') burst(x, y, ['#5a4a44', '#ff7a2e'], 6);
   if (type === 'die') {
     const p = room?.players.find((q) => q.id === id);
     const color = COLORS[p?.color ?? 0];
-    burst(x, y, [color, color, '#1d3a52', '#ffffff'], 26);
+    burst(x, y, [color, color, '#6b3f22', '#ffffff'], 26);
   }
 }
 
@@ -350,12 +350,12 @@ function setText(el, text) { if (el.textContent !== text) el.textContent = text;
 
 function drawHud() {
   const left = Math.max(0, Math.ceil((ROUND_TICKS - latest.k) / TPS));
-  setText($('clock'), left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'HULL BREACH');
+  setText($('clock'), left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'VOLCANO!');
   $('clock').className = left ? '' : 'breach';
 
   const mine = latest.p.get(myId);
   const stats = mine
-    ? [['Rockets', mine.rockets], ['Range', mine.range], ['Speed', mine.speed + 1], ['Kick', mine.kick ? 'yes' : 'no']]
+    ? [['Bombs', mine.rockets], ['Range', mine.range], ['Speed', mine.speed + 1], ['Kick', mine.kick ? 'yes' : 'no']]
     : [['Watching', 'you join next round']];
   const key = JSON.stringify(stats);
   if ($('stats').dataset.key !== key) {
@@ -373,7 +373,7 @@ function drawHud() {
 
 function bannerText() {
   if (latest.st === 'count') return String(Math.ceil(latest.tm / TPS) || '');
-  if (latest.st === 'play') return latest.k < TPS * 0.7 ? 'Launch!' : '';
+  if (latest.st === 'play') return latest.k < TPS * 0.7 ? 'Go bananas!' : '';
   if (room?.solo) return 'Practice over';
   const w = room?.players.find((p) => p.id === room.winner);
   if (!w) return 'Draw';
@@ -384,6 +384,15 @@ function bannerText() {
 
 const board = $('board').getContext('2d');
 board.imageSmoothingEnabled = false;
+
+// The same words as the stats bar, so players can connect the two.
+const ITEM_LABELS = { rocket: 'Bombs', range: 'Range', speed: 'Speed', kick: 'Kick' };
+
+/** Jungle round the edge, tiki pillars inside, and boulders wherever the volcano hit. */
+function wallAt(x, y) {
+  if (!x || !y || x === W - 1 || y === H - 1) return sprites.jungle;
+  return x % 2 || y % 2 ? sprites.boulder : sprites.tiki;
+}
 
 const lerp = (a, b, k) => a + (b - a) * k;
 
@@ -425,7 +434,7 @@ function draw(now, blend, dt) {
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const c = grid[idx(x, y)];
-      const img = c === WALL ? sprites.wall : c === CRATE ? sprites.crate : sprites.floor[(x + y) % 2];
+      const img = c === WALL ? wallAt(x, y) : c === CRATE ? sprites.crate : sprites.floor[(x + y) % 2];
       g.drawImage(img, x * T, y * T, T, T);
     }
   }
@@ -442,6 +451,18 @@ function draw(now, blend, dt) {
     const bob = Math.round(Math.sin(now / 200 + i) * 1.5);
     g.drawImage(sprites.items[type], (i % W) * T, Math.floor(i / W) * T + bob, T, T);
   }
+  // Labels go on after every upgrade is drawn, so the one below never covers a label.
+  g.font = '700 11px "Cascadia Mono", Consolas, Menlo, monospace';
+  g.textAlign = 'center';
+  g.lineJoin = 'round';
+  g.lineWidth = 4;
+  g.strokeStyle = '#10161c';
+  g.fillStyle = '#ffffff';
+  for (const [i, type] of latest.i) {
+    const x = (i % W + 0.5) * T, y = (Math.floor(i / W) + 1) * T + 2;
+    g.strokeText(ITEM_LABELS[type], x, y);
+    g.fillText(ITEM_LABELS[type], x, y);
+  }
 
   const [a, b, k] = around(now);
   const colorOf = (id) => room?.players.find((p) => p.id === id)?.color ?? 0;
@@ -456,11 +477,10 @@ function draw(now, blend, dt) {
     const s = 1 + Math.sin(fuse / 4) * 0.05;
     const w = Math.round(img.width * PX * s), h = Math.round(img.height * PX * s);
     const cx = (rx + 0.5) * T + jitter, bottom = (ry + 1) * T - PX;
-    if (Math.floor(now / 70) % 2) {
-      g.fillStyle = '#ffb02e';
-      g.fillRect(Math.round(cx - PX), Math.round(bottom - PX), 2 * PX, 2 * PX);
-    }
     g.drawImage(img, Math.round(cx - w / 2), Math.round(bottom - h), w, h);
+    // The lit end of the fuse.
+    g.fillStyle = Math.floor(now / 70) % 2 ? '#ffb02e' : '#f0532d';
+    g.fillRect(Math.round(cx + PX), Math.round(bottom - h), 2 * PX, 2 * PX);
   }
 
   for (const [i, ttl, kind] of latest.f) drawFire(g, i, ttl, kind, now);
@@ -477,7 +497,7 @@ function draw(now, blend, dt) {
   }
   guys.sort((p, q) => p.y - q.y);
   for (const p of guys) drawGuy(g, colorOf(p.id), p.dir, p.moving, now, (p.x + 0.5) * T, (p.y + 0.5) * T);
-  // Names go on after everyone is drawn, so no astronaut covers one.
+  // Names go on after everyone is drawn, so no monkey covers one.
   g.font = '700 14px "Cascadia Mono", Consolas, Menlo, monospace';
   g.textAlign = 'center';
   g.lineJoin = 'round';
@@ -491,9 +511,11 @@ function draw(now, blend, dt) {
     g.fillText(name, x, y);
   }
 
-  // Point out your own astronaut while the countdown runs.
+  // Point out your own monkey while the countdown runs.
   if (latest.st === 'count' && me) {
     const x = (me.x + 0.5) * T, y = me.y * T - 40 + Math.round(Math.sin(now / 120) * 3);
+    g.fillStyle = '#10161c'; // dark edge, to stand out from the sand
+    for (let n = 0; n < 5; n++) g.fillRect(x - (5 - n) * PX, y + n * PX - 6 - PX, (5 - n) * 2 * PX, 2 * PX);
     g.fillStyle = '#ffffff';
     for (let n = 0; n < 4; n++) g.fillRect(x - (4 - n) * PX, y + n * PX - 6, (4 - n) * 2 * PX, PX);
   }

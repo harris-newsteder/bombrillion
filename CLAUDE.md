@@ -7,7 +7,10 @@ The name is a joke on "krillion". It was first called Rocket Guy, in a folder na
 ## Decisions
 
 - Online rooms with codes, each player on their own computer. No same-screen play.
-- Space theme: astronauts and rockets, with original art and sound made in code.
+- Tropical theme: evil monkeys in balls, in the spirit of Super Monkey Ball, with
+  original art and sound made in code. Don't copy that game's characters or logos.
+- It began as a space game, so the code still says `rocket` for coconut bombs and
+  `breach` for the volcano. Players should only see the tropical words.
 - Plain JavaScript, no build step. `ws` is the only dependency.
 - Hosting: GitHub, auto-deploying `main` to DigitalOcean App Platform as a Web
   Service. Run command `npm start`; the port comes from `PORT`.
@@ -34,5 +37,6 @@ the live App Platform deploy.
 
 ## Ideas, not started
 
-- A legend in the lobby explaining the upgrade icons (offered, not yet answered).
+- A legend in the lobby explaining the upgrades. They already have one-word labels on
+  the board.
 - Touch controls. Phones can join a room but can't play.

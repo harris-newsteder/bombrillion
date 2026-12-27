@@ -205,7 +205,7 @@ wss.on('connection', (ws) => {
 
     if (!me) {
       if (m.t !== 'create' && m.t !== 'join') return;
-      const name = String(m.name ?? '').replace(/\p{C}/gu, '').trim().slice(0, 12) || 'Astronaut';
+      const name = String(m.name ?? '').replace(/\p{C}/gu, '').trim().slice(0, 12) || 'Monkey';
       if (m.t === 'create') {
         if (rooms.size >= MAX_ROOMS) return send(ws, { t: 'err', m: 'The server is full. Try again later.' });
         room = new Room(newCode());

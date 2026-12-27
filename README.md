@@ -1,7 +1,8 @@
 # Bombrillion
 
-An online versus game for 2 to 8 players. Plant rockets, blast crates, grab
-upgrades, and be the last astronaut standing.
+An online versus game for 2 to 8 players. You are an evil monkey in a ball on a
+tropical island. Drop coconut bombs, blast crates, grab upgrades, and be the last
+monkey standing.
 
 ## Run it
 
@@ -40,14 +41,14 @@ single instance, because rooms live in memory.
 | Action | Keyboard | Gamepad |
 | --- | --- | --- |
 | Move | WASD or arrow keys | D-pad or left stick |
-| Plant a rocket | Space or Enter | A or B |
+| Drop a bomb | Space or Enter | A or B |
 
 ## Rules
 
-- Rockets go off after 2.5 seconds and set off any rocket they reach.
-- Crates can hide upgrades: extra rocket, longer range, more speed, or kick
-  (walk into a rocket to slide it).
-- After 2 minutes the hull breaches, and blocks close in from the edges.
+- Coconut bombs go off after 2.5 seconds and set off any bomb they reach.
+- Crates can hide upgrades: extra bomb, longer range, more speed, or kick
+  (walk into a bomb to slide it).
+- After 2 minutes the volcano erupts, and boulders close in from the edges.
 - If the last players go down together, the round is a draw.
 - Anyone who joins mid-round plays from the next round.
 

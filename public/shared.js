@@ -31,7 +31,7 @@ export const COLORS = [
 export const idx = (x, y) => y * W + x;
 
 /** Distance covered in one tick at a given speed level. */
-export const stepSize = (level) => (3.6 + 0.6 * level) / TPS;
+export const stepSize = (level) => (4 + 0.6 * level) / TPS;
 
 /**
  * Move p one tick. Whole numbers are tile centres, and a player is always
