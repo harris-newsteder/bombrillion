@@ -48,7 +48,8 @@ h2 { font-size: 72px; letter-spacing: 0.12em; margin-right: -0.12em; color: var(
 p { margin: 0; }
 
 canvas { image-rendering: pixelated; }
-#parade { max-width: 100%; }
+#parade, #parade3d { max-width: 100%; }
+#parade3d { width: 480px; aspect-ratio: 480 / 84; image-rendering: auto; }
 
 .panel {
   width: min(360px, 100%);
@@ -119,7 +120,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 .audio { padding: 4px 10px; font-size: 14px; }
 
 #stage { position: relative; }
-#board { display: block; width: 100%; height: auto; }
+#board { display: block; width: 100%; height: auto; position: relative; }
+#board3d { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: auto; }
 #banner {
   position: absolute;
   inset: 0;

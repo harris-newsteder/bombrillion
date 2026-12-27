@@ -21,6 +21,7 @@ const FILES = {
   '/client.js': ['client.js', 'text/javascript'],
   '/sprites.js': ['sprites.js', 'text/javascript'],
   '/sound.js': ['sound.js', 'text/javascript'],
+  '/render3d.js': ['render3d.js', 'text/javascript'],
   '/shared.js': ['shared.js', 'text/javascript'],
 };
 

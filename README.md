@@ -62,5 +62,7 @@ single instance, because rooms live in memory.
 - `game.js`: the rules of a round
 - `server.js`: web server, rooms, and match flow
 - `public/client.js`: menus, input, movement prediction, and drawing
-- `public/sprites.js`, `public/sound.js`: art and sound, all made in code
+- `public/render3d.js`: the 3D view, a small WebGL renderer with models made in code
+- `public/sprites.js`: art for the flat view, used when 3D is off or unavailable
+- `public/sound.js`: music and sound effects, all made in code
 - `test/`: rule tests, run with `npm test`

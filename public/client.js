@@ -330,6 +330,7 @@ function onEvent([type, x, y, id]) {
   if (type === 'boom') shake = Math.min(shake + 5, 9);
   if (type === 'crate') burst(x, y, ['#b99a3e', '#8a6c26', '#dcc262'], 9);
   if (type === 'pickup') burst(x, y, ['#ffffff', '#ffe14d'], 8);
+  if (type === 'slam') board3d?.drop(x, y);
   if (type === 'slam') burst(x, y, ['#5a4a44', '#ff7a2e'], 6);
   if (type === 'die') {
     const p = room?.players.find((q) => q.id === id);
@@ -341,9 +342,10 @@ function onEvent([type, x, y, id]) {
 function burst(x, y, colors, n) {
   for (let i = 0; i < n; i++) {
     const a = Math.random() * Math.PI * 2, v = 40 + Math.random() * 170;
+    const life = 0.35 + Math.random() * 0.35;
     particles.push({
       x: (x + 0.5) * T, y: (y + 0.5) * T, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
-      life: 0.35 + Math.random() * 0.35, color: colors[i % colors.length],
+      life, born: life, color: colors[i % colors.length],
       size: PX * (1 + Math.floor(Math.random() * 3)),
     });
   }
@@ -473,12 +475,18 @@ function drawFire(g, i, ttl, kind, now) {
   });
 }
 
-/** Mark the tile our next bomb goes on. It's faint while we can't drop one there. */
-function drawTarget(g, color, now) {
+/** The tile our next bomb goes on, and whether we can drop one there right now. */
+function bombTarget() {
   const x = Math.round(me.x), y = Math.round(me.y);
   const placed = [...latest.r, ...latest.air].filter((r) => r[4] === myId).length;
   const ready = placed < me.rockets && !latest.f.some(([i]) => i === idx(x, y))
     && !latest.r.some((r) => Math.round(r[1]) === x && Math.round(r[2]) === y);
+  return { x, y, ready };
+}
+
+/** Mark the tile our next bomb goes on. It's faint while we can't drop one there. */
+function drawTarget(g, color, now) {
+  const { x, y, ready } = bombTarget();
   const left = x * T, top = y * T;
   g.globalAlpha = ready ? 0.45 + Math.sin(now / 160) * 0.1 : 0.12;
   g.fillStyle = color;
@@ -495,6 +503,144 @@ function drawTarget(g, color, now) {
   g.globalAlpha = 1;
 }
 
+const colorOf = (id) => room?.players.find((p) => p.id === id)?.color ?? 0;
+
+/** Every bomb where it should be drawn right now. z is its height, if it's been thrown. */
+function bombsNow([a, b, k]) {
+  const bombIn = (snap, id) => snap.r.find((r) => r[0] === id) ?? snap.air.find((r) => r[0] === id);
+  return [...latest.r, ...latest.air].map(([id, x, y, fuse, owner, z = 0]) => {
+    const from = bombIn(a, id), to = bombIn(b, id);
+    if (!from || !to) return { rx: x, ry: y, z, fuse, owner };
+    return {
+      rx: lerp(from[1], to[1], k), ry: lerp(from[2], to[2], k), z: lerp(from[5] ?? 0, to[5] ?? 0, k), fuse, owner,
+    };
+  });
+}
+
+/** Every living player where they should be drawn right now. */
+function guysNow([a, b, k], blend) {
+  const guys = [];
+  for (const p of latest.p.values()) {
+    if (!p.alive) continue;
+    if (p.id === myId && me) {
+      guys.push({ ...me, x: lerp(mePrev.x, me.x, blend), y: lerp(mePrev.y, me.y, blend) });
+    } else {
+      const from = a.p.get(p.id) ?? p, to = b.p.get(p.id) ?? p;
+      guys.push({ ...to, x: lerp(from.x, to.x, k), y: lerp(from.y, to.y, k) });
+    }
+  }
+  return guys.sort((p, q) => p.y - q.y);
+}
+
+const breachWarnings = () => (latest.k > ROUND_TICKS - 3 * TPS && latest.st === 'play'
+  ? SPIRAL.slice(latest.br, latest.br + 4) : []);
+
+function textStyle(g, size) {
+  g.font = `700 ${size}px "Cascadia Mono", Consolas, Menlo, monospace`;
+  g.textAlign = 'center';
+  g.lineJoin = 'round';
+  g.lineWidth = 4;
+  g.strokeStyle = '#10161c';
+  g.fillStyle = '#ffffff';
+}
+
+function outlinedText(g, text, x, y) {
+  g.strokeText(text, x, y);
+  g.fillText(text, x, y);
+}
+
+function stepParticles(dt) {
+  particles = particles.filter((p) => (p.life -= dt) > 0);
+  for (const p of particles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+  }
+}
+
+/** A pointer over our own monkey, for the countdown. (x, y) is just above its tip. */
+function drawArrow(g, x, y) {
+  g.fillStyle = '#10161c'; // dark edge, to stand out from the sand
+  for (let n = 0; n < 5; n++) g.fillRect(x - (5 - n) * PX, y + n * PX - 6 - PX, (5 - n) * 2 * PX, 2 * PX);
+  g.fillStyle = '#ffffff';
+  for (let n = 0; n < 4; n++) g.fillRect(x - (4 - n) * PX, y + n * PX - 6, (4 - n) * 2 * PX, PX);
+}
+
+// ---------- the 3D view ----------
+
+let board3d = null; // stays null if the browser can't do it, and the flat view is used
+let parade3d = null;
+let want3d = localStorage.getItem('view') !== 'flat';
+
+function showView() {
+  const on = want3d && !!board3d;
+  $('board3d').hidden = !on;
+  $('parade3d').hidden = !(want3d && parade3d);
+  $('parade').hidden = !$('parade3d').hidden;
+  $('view').hidden = !board3d;
+  $('view').textContent = on ? '3D on' : '3D off';
+}
+
+function give3dUp(err) {
+  console.error('Using the flat view, because 3D failed:', err);
+  board3d = parade3d = null;
+  showView();
+}
+
+$('view').onclick = () => {
+  want3d = !want3d;
+  localStorage.setItem('view', want3d ? '3d' : 'flat');
+  showView();
+  $('view').blur();
+};
+
+// Loaded separately, so that the game still runs if this file or WebGL is missing.
+import('./render3d.js').then((r) => {
+  board3d = r.createBoard($('board3d'));
+  parade3d = r.createParade($('parade3d'));
+  for (const id of ['board3d', 'parade3d']) $(id).addEventListener('webglcontextlost', () => give3dUp('context lost'));
+  showView();
+}).catch(give3dUp);
+
+/** The 3D canvas shows the world. The flat canvas on top of it only holds the text. */
+function draw3d(now, blend, dt) {
+  const g = board;
+  const at = around(now), guys = guysNow(at, blend), playing = latest.st === 'play' && me?.alive;
+  const tile = (i) => ({ x: i % W, y: Math.floor(i / W) });
+  const toScreen = board3d.draw({
+    grid, now, dt,
+    shake: calm.matches ? 0 : shake,
+    guys: guys.map((p) => ({ id: p.id, x: p.x, y: p.y, dir: p.dir, moving: p.moving, color: colorOf(p.id) })),
+    bombs: bombsNow(at).map(({ rx, ry, z, fuse, owner }) => ({
+      x: rx + (fuse < TPS ? Math.sin(now / 18) * 0.025 : 0), y: ry, z, color: colorOf(owner),
+      hot: fuse < TPS && Math.floor(fuse / 3) % 2 === 1, size: 1 + Math.sin(fuse / 4) * 0.05, spin: z ? now / 90 : 0,
+    })),
+    fires: latest.f.map(([i, ttl, kind]) => ({ ...tile(i), ttl, kind })),
+    items: latest.i.map(([i, type]) => ({ ...tile(i), type })),
+    target: playing ? { ...bombTarget(), color: COLORS[colorOf(myId)] } : null,
+    warnings: breachWarnings().map(([x, y], n) => ({ x, y, strength: (0.9 - n * 0.2) * (Math.floor(now / 120) % 2 ? 1 : 0.5) })),
+    particles: particles.map((p) => ({
+      x: p.x / T - 0.5, y: p.y / T - 0.5, color: p.color, size: p.size / T, age: 1 - p.life / p.born,
+    })),
+  });
+  const pixel = (x, height, y) => toScreen(x, height, y).map((n, i) => Math.round(n * (i ? H : W) * T));
+
+  g.clearRect(0, 0, W * T, H * T);
+  textStyle(g, 11);
+  for (const [i, type] of latest.i) outlinedText(g, ITEM_LABELS[type], ...pixel(i % W, 0, Math.floor(i / W) + 0.55));
+  textStyle(g, 14);
+  for (const p of guys) {
+    const [x, y] = pixel(p.x, 1.1, p.y - 0.42);
+    outlinedText(g, room?.players.find((q) => q.id === p.id)?.name ?? '', x, y);
+  }
+  if (!me) return;
+  const [x, y] = pixel(lerp(mePrev.x, me.x, blend), 1.1, lerp(mePrev.y, me.y, blend) - 0.42);
+  if (throws < 3 && canThrow()) {
+    g.fillStyle = '#ffd23f';
+    outlinedText(g, `${usingPad ? 'X' : 'E'}: throw`, x, Math.max(16, y - 18));
+  }
+  if (latest.st === 'count') drawArrow(g, x, Math.max(12, y - 26 + Math.round(Math.sin(now / 120) * 3)));
+}
+
 function draw(now, blend, dt) {
   const g = board;
   g.setTransform(1, 0, 0, 1, 0, 0);
@@ -503,7 +649,14 @@ function draw(now, blend, dt) {
     return;
   }
   shake = Math.max(0, shake - dt * 22);
-  if (shake && !calm.matches) {
+  stepParticles(dt);
+  if (board3d && want3d) {
+    try {
+      return draw3d(now, blend, dt);
+    } catch (err) {
+      give3dUp(err);
+    }
+  }  if (shake && !calm.matches) {
     g.translate(Math.round((Math.random() - 0.5) * shake), Math.round((Math.random() - 0.5) * shake));
   }
 
@@ -516,14 +669,11 @@ function draw(now, blend, dt) {
   }
 
   // Warn about the next tiles to be sealed off.
-  if (latest.k > ROUND_TICKS - 3 * TPS && latest.st === 'play') {
-    SPIRAL.slice(latest.br, latest.br + 4).forEach(([x, y], n) => {
-      g.fillStyle = `rgba(255,70,50,${(0.6 - n * 0.12) * (Math.floor(now / 120) % 2 ? 1 : 0.6)})`;
-      g.fillRect(x * T, y * T, T, T);
-    });
-  }
+  breachWarnings().forEach(([x, y], n) => {
+    g.fillStyle = `rgba(255,70,50,${(0.6 - n * 0.12) * (Math.floor(now / 120) % 2 ? 1 : 0.6)})`;
+    g.fillRect(x * T, y * T, T, T);
+  });
 
-  const colorOf = (id) => room?.players.find((p) => p.id === id)?.color ?? 0;
   if (latest.st === 'play' && me?.alive) drawTarget(g, COLORS[colorOf(myId)], now);
 
   for (const [i, type] of latest.i) {
@@ -531,28 +681,12 @@ function draw(now, blend, dt) {
     g.drawImage(sprites.items[type], (i % W) * T, Math.floor(i / W) * T + bob, T, T);
   }
   // Labels go on after every upgrade is drawn, so the one below never covers a label.
-  g.font = '700 11px "Cascadia Mono", Consolas, Menlo, monospace';
-  g.textAlign = 'center';
-  g.lineJoin = 'round';
-  g.lineWidth = 4;
-  g.strokeStyle = '#10161c';
-  g.fillStyle = '#ffffff';
+  textStyle(g, 11);
   for (const [i, type] of latest.i) {
-    const x = (i % W + 0.5) * T, y = (Math.floor(i / W) + 1) * T + 2;
-    g.strokeText(ITEM_LABELS[type], x, y);
-    g.fillText(ITEM_LABELS[type], x, y);
+    outlinedText(g, ITEM_LABELS[type], (i % W + 0.5) * T, (Math.floor(i / W) + 1) * T + 2);
   }
 
-  const [a, b, k] = around(now);
-
-  const bombIn = (snap, id) => snap.r.find((r) => r[0] === id) ?? snap.air.find((r) => r[0] === id);
-  const bombs = [...latest.r, ...latest.air].map(([id, x, y, fuse, owner, z = 0]) => {
-    const from = bombIn(a, id), to = bombIn(b, id);
-    if (!from || !to) return { rx: x, ry: y, z, fuse, owner };
-    return {
-      rx: lerp(from[1], to[1], k), ry: lerp(from[2], to[2], k), z: lerp(from[5] ?? 0, to[5] ?? 0, k), fuse, owner,
-    };
-  });
+  const at = around(now), bombs = bombsNow(at), guys = guysNow(at, blend);
   const drawBomb = ({ rx, ry, z, fuse, owner }) => {
     const hot = fuse < TPS ? Math.floor(fuse / 3) % 2 : 0;
     const img = sprites.rockets[colorOf(owner)][hot];
@@ -573,53 +707,27 @@ function draw(now, blend, dt) {
 
   for (const [i, ttl, kind] of latest.f) drawFire(g, i, ttl, kind, now);
 
-  const guys = [];
-  for (const p of latest.p.values()) {
-    if (!p.alive) continue;
-    if (p.id === myId && me) {
-      guys.push({ ...me, x: lerp(mePrev.x, me.x, blend), y: lerp(mePrev.y, me.y, blend) });
-    } else {
-      const from = a.p.get(p.id) ?? p, to = b.p.get(p.id) ?? p;
-      guys.push({ ...to, x: lerp(from.x, to.x, k), y: lerp(from.y, to.y, k) });
-    }
-  }
-  guys.sort((p, q) => p.y - q.y);
   for (const p of guys) drawGuy(g, colorOf(p.id), p.dir, p.moving, now, (p.x + 0.5) * T, (p.y + 0.5) * T);
   for (const r of bombs) if (r.z) drawBomb(r); // in the air, so above the monkeys
   // Names go on after everyone is drawn, so no monkey covers one.
-  g.font = '700 14px "Cascadia Mono", Consolas, Menlo, monospace';
-  g.textAlign = 'center';
-  g.lineJoin = 'round';
-  g.lineWidth = 4;
-  g.strokeStyle = '#10161c';
-  g.fillStyle = '#ffffff';
+  textStyle(g, 14);
   for (const p of guys) {
     const name = room?.players.find((q) => q.id === p.id)?.name ?? '';
-    const x = Math.round((p.x + 0.5) * T), y = Math.round((p.y + 0.5) * T) - 43;
-    g.strokeText(name, x, y);
-    g.fillText(name, x, y);
+    outlinedText(g, name, Math.round((p.x + 0.5) * T), Math.round((p.y + 0.5) * T) - 43);
   }
 
   if (throws < 3 && canThrow()) {
     const x = Math.round((me.x + 0.5) * T), y = Math.max(16, Math.round((me.y + 0.5) * T) - 61);
     g.fillStyle = '#ffd23f';
-    g.strokeText(`${usingPad ? 'X' : 'E'}: throw`, x, y);
-    g.fillText(`${usingPad ? 'X' : 'E'}: throw`, x, y);
+    outlinedText(g, `${usingPad ? 'X' : 'E'}: throw`, x, y);
   }
 
   // Point out your own monkey while the countdown runs.
   if (latest.st === 'count' && me) {
-    const x = (me.x + 0.5) * T, y = me.y * T - 40 + Math.round(Math.sin(now / 120) * 3);
-    g.fillStyle = '#10161c'; // dark edge, to stand out from the sand
-    for (let n = 0; n < 5; n++) g.fillRect(x - (5 - n) * PX, y + n * PX - 6 - PX, (5 - n) * 2 * PX, 2 * PX);
-    g.fillStyle = '#ffffff';
-    for (let n = 0; n < 4; n++) g.fillRect(x - (4 - n) * PX, y + n * PX - 6, (4 - n) * 2 * PX, PX);
+    drawArrow(g, (me.x + 0.5) * T, me.y * T - 40 + Math.round(Math.sin(now / 120) * 3));
   }
 
-  particles = particles.filter((p) => (p.life -= dt) > 0);
   for (const p of particles) {
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
     g.fillStyle = p.color;
     g.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
   }
@@ -627,7 +735,14 @@ function draw(now, blend, dt) {
 
 const parade = $('parade').getContext('2d');
 parade.imageSmoothingEnabled = false;
-function drawParade(now) {
+function drawParade(now, dt) {
+  if (parade3d && want3d) {
+    try {
+      return parade3d.draw(now, dt, calm.matches);
+    } catch (err) {
+      give3dUp(err);
+    }
+  }
   parade.clearRect(0, 0, 480, 84);
   const time = calm.matches ? 0 : now;
   COLORS.forEach((_, i) => {
@@ -649,7 +764,7 @@ function frame() {
     localStep();
   }
   if (!$('play').hidden) draw(now, bank / STEP, Math.min(elapsed, 100) / 1000);
-  else if (!$('home').hidden) drawParade(now);
+  else if (!$('home').hidden) drawParade(now, Math.min(elapsed, 100) / 1000);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

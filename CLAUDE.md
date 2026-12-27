@@ -11,6 +11,8 @@ The name is a joke on "krillion". It was first called Rocket Guy, in a folder na
   original art and sound made in code. Don't copy that game's characters or logos.
 - It began as a space game, so the code still says `rocket` for coconut bombs and
   `breach` for the volcano. Players should only see the tropical words.
+- The 3D view is hand-written WebGL2, not a library. The flat view stays as the
+  **3D off** option and the fallback, so anything new on the board needs drawing in both.
 - Plain JavaScript, no build step. `ws` is the only dependency.
 - Hosting: GitHub, auto-deploying `main` to DigitalOcean App Platform as a Web
   Service. Run command `npm start`; the port comes from `PORT`.

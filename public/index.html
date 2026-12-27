@@ -11,6 +11,7 @@
   <main id="home" class="screen">
     <h1>Bombrillion</h1>
     <canvas id="parade" width="480" height="84" aria-hidden="true"></canvas>
+    <canvas id="parade3d" width="480" height="84" aria-hidden="true" hidden></canvas>
     <form id="joinForm" class="panel">
       <label for="name">Your name</label>
       <input id="name" maxlength="12" autocomplete="off" spellcheck="false" placeholder="Monkey">
@@ -59,12 +60,14 @@
       <span id="clock"></span>
     </header>
     <div id="stage">
+      <canvas id="board3d" hidden></canvas>
       <canvas id="board" width="720" height="624"></canvas>
       <div id="banner" role="status"></div>
     </div>
     <footer>
       <ul id="stats"></ul>
       <button type="button" class="audio music">Music on</button>
+      <button type="button" id="view" class="audio" hidden>3D on</button>
       <button type="button" id="mute" class="audio">Effects on</button>
     </footer>
     <ul id="hints" aria-label="Controls"></ul>
