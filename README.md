@@ -42,7 +42,12 @@ single instance, because rooms live in memory.
 | --- | --- | --- |
 | Move | WASD or arrow keys | D-pad or left stick |
 | Drop a bomb | Space or Enter | A or B |
-| Throw a bomb | E | X or Y |
+| Throw a bomb | E | X |
+| Hop to peek over the boxes | Q | Y |
+| Look around, in first person | Mouse, or left and right arrows | Right stick |
+
+In first person, click the game to look with the mouse and Esc to let it go. While the
+mouse is captured, left-click drops a bomb and right-click throws one.
 
 ## Rules
 
@@ -50,6 +55,9 @@ single instance, because rooms live in memory.
 - Throw the bomb you're standing on, or the one in front of you. It flies three tiles,
   over walls and crates, and further if that spot is taken. Its fuse waits while it's
   in the air.
+- The host picks the view for the whole room: first person, or from above.
+- A hop lasts under a second. You can't move during it, everyone can see you, and
+  blasts still hit you.
 - Crates can hide upgrades: extra bomb, longer range, more speed, or kick
   (walk into a bomb to slide it).
 - After 2 minutes the volcano erupts, and boulders close in from the edges.

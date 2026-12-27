@@ -1,6 +1,7 @@
 // Every sound is synthesised, so there are no audio files to load.
 let ctx = null;
 let noise = null;
+let effectsOut = null; // where the effect being played goes
 let muted = localStorage.getItem('muted') === '1';
 
 // Browsers only allow audio after the player has clicked or pressed a key.
@@ -26,7 +27,7 @@ function envelope(volume, start, length) {
   const g = ctx.createGain();
   g.gain.setValueAtTime(volume, start);
   g.gain.exponentialRampToValueAtTime(0.001, start + length);
-  g.connect(ctx.destination);
+  g.connect(effectsOut);
   return g;
 }
 
@@ -65,7 +66,7 @@ function cry(pitches, length, volume, delay) {
   out.gain.exponentialRampToValueAtTime(volume, t + 0.02);
   out.gain.setValueAtTime(volume, t + length * 0.6);
   out.gain.exponentialRampToValueAtTime(0.001, t + length);
-  out.connect(ctx.destination);
+  out.connect(effectsOut);
 
   const voice = ctx.createOscillator();
   voice.type = 'sawtooth';
@@ -103,6 +104,9 @@ function cry(pitches, length, volume, delay) {
 const SOUNDS = {
   plant: () => tone(260, 120, 0.1, 0.2, 0, 'triangle'), // hollow coconut knock
   kick: () => tone(120, 420, 0.12),
+  hop: () => tone(180, 520, 0.22, 0.16, 0, 'triangle'),
+  roll: () => crash(0.12, 320, 0.5), // someone rolling past
+  fuse: () => crash(0.05, 5000, 0.12),
   throw: () => tone(240, 760, 0.18, 0.2, 0, 'triangle'),
   land: () => tone(200, 80, 0.12, 0.25, 0, 'triangle'),
   boom: () => { crash(0.5, 2200, 0.35); tone(130, 35, 0.35, 0.2, 0, 'triangle'); },
@@ -359,6 +363,13 @@ export function toggleMusic() {
 // Browsers slow timers down in hidden tabs, which would make the music stutter.
 document.addEventListener('visibilitychange', () => (document.hidden ? stopMusic() : startMusic()));
 
-export function play(name) {
-  if (ctx && !muted && ctx.state === 'running') SOUNDS[name]?.();
+/** `pan` runs from -1 on the left to 1 on the right. */
+export function play(name, { volume = 1, pan = 0 } = {}) {
+  if (!ctx || muted || ctx.state !== 'running') return;
+  effectsOut = ctx.createGain();
+  effectsOut.gain.value = volume;
+  const side = ctx.createStereoPanner();
+  side.pan.value = pan;
+  effectsOut.connect(side).connect(ctx.destination);
+  SOUNDS[name]?.();
 }

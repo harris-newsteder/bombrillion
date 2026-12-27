@@ -39,6 +39,11 @@
         <button type="button" data-n="3">3</button>
         <button type="button" data-n="5">5</button>
       </div>
+      <div class="row" id="views" role="group" aria-label="View for everyone">
+        <span>View</span>
+        <button type="button" data-first="1">First person</button>
+        <button type="button" data-first="">Above</button>
+      </div>
       <button type="button" id="start" class="primary">Start</button>
       <p id="waiting" class="muted">Waiting for the host to start.</p>
     </div>
@@ -46,8 +51,10 @@
       <thead><tr><th></th><th>Keyboard</th><th>Gamepad</th></tr></thead>
       <tbody>
         <tr><th>Move</th><td><kbd>WASD</kbd> or arrows</td><td>Stick or D-pad</td></tr>
-        <tr><th>Drop a bomb</th><td><kbd>Space</kbd></td><td><kbd>A</kbd></td></tr>
-        <tr><th>Throw a bomb</th><td><kbd>E</kbd></td><td><kbd>X</kbd></td></tr>
+        <tr><th>Look (first person)</th><td>Mouse, or <kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>Right stick</td></tr>
+        <tr><th>Hop to peek</th><td><kbd>Q</kbd></td><td><kbd>Y</kbd></td></tr>
+        <tr><th>Drop a bomb</th><td><kbd>Space</kbd> or click</td><td><kbd>A</kbd></td></tr>
+        <tr><th>Throw a bomb</th><td><kbd>E</kbd> or right-click</td><td><kbd>X</kbd></td></tr>
       </tbody>
     </table>
     <p class="muted help">Throw the bomb you're standing on, or the one in front of you. It flies over walls.</p>

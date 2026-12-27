@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Game } from '../game.js';
 import {
-  W, H, TPS, EMPTY, WALL, CRATE, FUSE, ROUND_TICKS, SPIRAL, idx, move, stepSize,
+  W, H, TPS, EMPTY, WALL, CRATE, FUSE, ROUND_TICKS, SPIRAL, idx, move, stepSize, HOP_TICKS, HOP_REST, hopHeight,
 } from '../public/shared.js';
 
 /** A round with no crates and players placed where the test wants them. */
@@ -150,6 +150,32 @@ test('a thrown bomb never lands in something solid or outside the arena', () => 
   toss(stuck, 1);
   assert.equal(stuck.flying.length, 0);
   assert.equal(stuck.rockets.length, 1);
+});
+
+test('a hop stays on the spot, needs a rest, and shows in the snapshot', () => {
+  const g = arena([1, 1], [13, 11]);
+  const p = g.players.get(1);
+  const hold = () => { g.input(1, ++seq, 2, false, false, true); g.step(); };
+  hold();
+  assert.ok(g.events.some(([type]) => type === 'hop'));
+  let top = 0;
+  for (let i = 1; i < HOP_TICKS; i++) { hold(); top = Math.max(top, hopHeight(p.hop)); }
+  assert.equal(p.x, 1);
+  assert.ok(top > 0.95);
+  assert.equal(g.snapshot().p[0][11], p.hop);
+  for (let i = 0; i < HOP_REST - 1; i++) { hold(); assert.equal(hopHeight(p.hop), 0); }
+  assert.ok(p.x > 1);
+});
+
+test('a player can face, and throw, a different way from how they move', () => {
+  const g = arena([5, 5], [13, 11]);
+  g.input(1, ++seq, 0, true, false, false, 1);
+  g.step();
+  g.input(1, ++seq, 2, false, true, false, 1); // moving right, looking up
+  g.step();
+  assert.equal(g.players.get(1).dir, 1);
+  run(g, 20);
+  assert.deepEqual([g.rockets[0].x, g.rockets[0].y], [5, 2]);
 });
 
 test('last one standing wins, and dying together is a draw', () => {

@@ -1,5 +1,5 @@
 import {
-  W, H, TPS, WALL, CRATE, FIRE_TICKS, ROUND_TICKS, COLORS, SPIRAL, DX, DY, idx, stepSize, move,
+  W, H, TPS, WALL, CRATE, FIRE_TICKS, ROUND_TICKS, COLORS, SPIRAL, DX, DY, idx, advance, hopHeight,
 } from './shared.js';
 import { sprites, drawGuy, T, PX } from './sprites.js';
 import * as sound from './sound.js';
@@ -103,6 +103,10 @@ $('joinForm').onsubmit = (e) => {
 };
 $('start').onclick = () => tell({ t: 'start' });
 $('targets').onclick = (e) => { if (e.target.dataset.n) tell({ t: 'target', n: Number(e.target.dataset.n) }); };
+$('views').onclick = (e) => {
+  const { first } = e.target.dataset;
+  if (first !== undefined) tell({ t: 'view', first: first === '1' });
+};
 $('copy').onclick = async () => {
   const { link } = $('copy').dataset;
   try {
@@ -135,6 +139,7 @@ function playerRow(p) {
 function onRoom(m) {
   const before = room?.state;
   room = m;
+  showView();
   if (m.state === 'lobby') {
     resetRound();
     const isHost = m.host === myId;
@@ -151,6 +156,11 @@ function onRoom(m) {
       b.disabled = !isHost;
       b.setAttribute('aria-pressed', String(Number(b.dataset.n) === m.target));
     }
+    for (const b of $('views').querySelectorAll('button')) {
+      b.disabled = !isHost;
+      b.setAttribute('aria-pressed', String((b.dataset.first === '1') === !!m.first));
+    }
+    if (document.pointerLockElement) document.exitPointerLock();
     $('start').hidden = !isHost;
     $('start').textContent = m.players.length > 1 ? 'Start' : 'Practice alone';
     $('waiting').hidden = isHost;
@@ -186,11 +196,58 @@ const KEYS = {
   ArrowUp: 1, KeyW: 1, ArrowRight: 2, KeyD: 2, ArrowDown: 3, KeyS: 3, ArrowLeft: 4, KeyA: 4,
 };
 let held = []; // most recent direction last, so it wins
-let tapped = 0; // a press shorter than one tick still counts
+let tapped = null; // a press shorter than one tick still counts
 let wantRocket = false;
 let wantThrow = false;
+let wantHop = false;
 let padFire = false;
 let padThrow = false;
+let padHop = false;
+
+// First person: which way we look, in radians clockwise from the top of the board.
+let yaw = 0;
+let yawGoal = 0; // yaw glides towards this, so key turns are smooth
+let pitch = -0.1;
+let heading = 1; // the direction nearest to yaw
+let yawChosen = false; // each round starts facing an open path
+const QUARTER = Math.PI / 2;
+
+const firstPerson = () => !!(room?.first && board3d && me?.alive);
+
+/** Keys and pads give a direction on the board, or in first person relative to our view. */
+const steer = (d) => (d && firstPerson() ? ((heading - 1 + d - 1) % 4) + 1 : d);
+
+function turn(ms) {
+  yaw += (yawGoal - yaw) * Math.min(1, ms / 60);
+  // Only change heading well past the halfway point, or it would flicker there.
+  const off = yaw / QUARTER - (heading - 1);
+  if (Math.abs(off - 4 * Math.round(off / 4)) > 0.58) heading = ((((Math.round(yaw / QUARTER) % 4) + 4) % 4) + 1);
+}
+
+function chooseYaw() {
+  const x = Math.round(me.x), y = Math.round(me.y);
+  heading = [1, 2, 3, 4].find((d) => !grid[idx(x + DX[d], y + DY[d])]) ?? 1;
+  yaw = yawGoal = (heading - 1) * QUARTER;
+  pitch = -0.1;
+  yawChosen = true;
+}
+
+$('stage').onclick = () => {
+  if (firstPerson() && !document.pointerLockElement) $('stage').requestPointerLock()?.catch?.(() => {});
+};
+$('stage').oncontextmenu = (e) => e.preventDefault();
+addEventListener('mousemove', (e) => {
+  if (!document.pointerLockElement || !firstPerson()) return;
+  yawGoal += e.movementX * 0.0028;
+  yaw += e.movementX * 0.0028; // straight away, as gliding would feel slow
+  pitch = Math.max(-0.8, Math.min(0.6, pitch - e.movementY * 0.0024));
+});
+addEventListener('mousedown', (e) => {
+  if (!document.pointerLockElement || !firstPerson()) return;
+  usingPad = false;
+  if (e.button === 0) wantRocket = true;
+  if (e.button === 2) wantThrow = true;
+});
 let usingPad = false; // decides which buttons the hints name
 let throws = 0; // the hint on the board goes away once a player has the idea
 
@@ -201,14 +258,21 @@ addEventListener('keydown', (e) => {
   if (KEYS[e.code]) {
     e.preventDefault();
     if (e.repeat) return;
+    if (firstPerson() && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
+      yawGoal = (Math.round(yawGoal / QUARTER) + (e.code === 'ArrowLeft' ? -1 : 1)) * QUARTER;
+      return;
+    }
     held.push(e.code);
-    tapped = KEYS[e.code];
+    tapped = e.code;
   } else if (e.code === 'Space' || e.code === 'Enter') {
     e.preventDefault();
     if (!e.repeat) wantRocket = true;
   } else if (e.code === 'KeyE') {
     e.preventDefault();
     if (!e.repeat) wantThrow = true;
+  } else if (e.code === 'KeyQ') {
+    e.preventDefault();
+    if (!e.repeat) wantHop = true;
   }
 });
 addEventListener('keyup', (e) => { held = held.filter((k) => k !== e.code); });
@@ -223,10 +287,13 @@ function readPad() {
     const fire = !!(down(0) || down(1));
     if (fire && !padFire) wantRocket = true;
     padFire = fire;
-    const toss = !!(down(2) || down(3));
+    const toss = !!down(2), hop = !!down(3);
+    if (hop && !padHop) wantHop = true;
+    padHop = hop;
+    if (Math.abs(pad.axes[2] ?? 0) > 0.2) yawGoal += pad.axes[2] * 0.1;
     if (toss && !padThrow) wantThrow = true;
     padThrow = toss;
-    if (fire || toss || [12, 13, 14, 15].some(down) || Math.max(Math.abs(x), Math.abs(y)) > 0.5) usingPad = true;
+    if (fire || toss || hop || [12, 13, 14, 15].some(down) || Math.max(Math.abs(x), Math.abs(y)) > 0.5) usingPad = true;
     if (down(12)) return 1;
     if (down(15)) return 2;
     if (down(13)) return 3;
@@ -264,7 +331,8 @@ function resetRound() {
   particles = [];
   shake = 0;
   lastCount = 0;
-  wantRocket = wantThrow = false;
+  wantRocket = wantThrow = wantHop = false;
+  yawChosen = false;
   sound.setHurry(false);
 }
 
@@ -277,8 +345,8 @@ function onSnapshot(m) {
   if (m.g) grid = Array.from(m.g, Number);
   if (!grid) return;
   const wasAlive = latest ? [...latest.p.values()].filter((p) => p.alive).length : -1;
-  m.p = new Map(m.p.map(([id, x, y, dir, moving, alive, speed, rockets, range, kick, ack]) =>
-    [id, { id, x, y, dir, moving, alive, speed, rockets, range, kick, ack }]));
+  m.p = new Map(m.p.map(([id, x, y, dir, moving, alive, speed, rockets, range, kick, ack, hop = 0]) =>
+    [id, { id, x, y, dir, moving, alive, speed, rockets, range, kick, ack, hop }]));
   m.air ??= []; // a server started before throwing existed doesn't send it
   latest = m;
 
@@ -301,16 +369,18 @@ function onSnapshot(m) {
     pending =pending.filter((i) => i.s > mine.ack);
     const old = me;
     me = { ...mine };
-    if (canMove()) for (const i of pending) move(me, i.d, stepSize(me.speed), solid);
+    if (canMove()) for (const i of pending) advance(me, i, solid);
     if (old?.alive) {
       me.dir = old.dir;
       me.moving = old.moving;
-      if (Math.hypot(old.x - me.x, old.y - me.y) > 1) mePrev = { x: me.x, y: me.y };
+      if (Math.hypot(old.x - me.x, old.y - me.y) > 1) mePrev = { x: me.x, y: me.y, hop: me.hop };
     }
-    mePrev ??= { x: me.x, y: me.y };
+    mePrev ??= { x: me.x, y: me.y, hop: me.hop };
+    if (!yawChosen) chooseYaw();
   }
 
   for (const e of m.e) onEvent(e);
+  listen(m);
   if (m.st === 'count') {
     const n = Math.ceil(m.tm / TPS);
     if (n !== lastCount && n > 0) sound.play('beep');
@@ -323,8 +393,34 @@ function onSnapshot(m) {
   drawHud();
 }
 
+/** In first person, sounds come from where they happen. `floor` is the quietest they get. */
+function hearing(x, y, floor = 0.12) {
+  if (!firstPerson()) return {};
+  const dx = x - me.x, dy = y - me.y, far = Math.hypot(dx, dy);
+  const side = far > 0.4 ? (dx * Math.cos(yaw) + dy * Math.sin(yaw)) / far : 0;
+  return { volume: Math.max(floor, 1 / (1 + (far / 4) ** 2)), pan: side * 0.85 };
+}
+
+/** The small sounds that give away a monkey or a lit bomb close by. */
+const rolled = new Map(); // player -> distance since we last heard them
+function listen(m) {
+  if (!firstPerson() || snaps.length < 2) return;
+  const before = snaps.at(-2).p;
+  for (const p of m.p.values()) {
+    const was = before.get(p.id);
+    if (p.id === myId || !p.alive || !was) continue;
+    const far = (rolled.get(p.id) ?? 0) + Math.hypot(p.x - was.x, p.y - was.y);
+    const heard = far > 0.6 && Math.hypot(p.x - me.x, p.y - me.y) < 5;
+    if (heard) sound.play('roll', hearing(p.x, p.y));
+    rolled.set(p.id, far > 0.6 ? 0 : far);
+  }
+  for (const [, x, y, fuse] of m.r) {
+    if (fuse % 8 === 0 && Math.hypot(x - me.x, y - me.y) < 4) sound.play('fuse', hearing(x, y));
+  }
+}
+
 function onEvent([type, x, y, id]) {
-  if (type !== 'crate') sound.play(type);
+  if (type !== 'crate') sound.play(type, hearing(x, y, type === 'die' ? 0.4 : undefined));
   if (type === 'throw' && id === myId) throws++;
   if (type === 'land') burst(x, y, ['#ead5a4', '#c4a566'], 6);
   if (type === 'boom') shake = Math.min(shake + 5, 9);
@@ -354,21 +450,20 @@ function burst(x, y, colors, n) {
 /** One fixed step of our own input: send it, and act on it right away. */
 function localStep() {
   const pad = readPad();
+  turn(STEP);
   if (!latest || !latest.p.has(myId) || ws?.readyState !== 1) return;
-  const d = held.length ? KEYS[held.at(-1)] : tapped || pad;
-  tapped = 0;
-  const input = { t: 'i', s: ++seq, d, b: wantRocket ? 1 : 0, h: wantThrow ? 1 : 0 };
-  wantRocket = wantThrow = false;
+  const d = steer(KEYS[held.at(-1) ?? tapped] ?? pad);
+  tapped = null;
+  const input = {
+    t: 'i', s: ++seq, d, b: wantRocket ? 1 : 0, h: wantThrow ? 1 : 0, j: wantHop ? 1 : 0, f: firstPerson() ? heading : 0,
+  };
+  wantRocket = wantThrow = wantHop = false;
   tell(input);
   pending.push(input);
   if (pending.length > 90) pending.shift();
-  mePrev = { x: me.x, y: me.y };
+  mePrev = { x: me.x, y: me.y, hop: me.hop };
   me.moving = false;
-  if (canMove() && d) {
-    me.dir = d;
-    me.moving = true;
-    move(me, d, stepSize(me.speed), solid);
-  }
+  if (canMove()) advance(me, input, solid);
 }
 
 // ---------- HUD ----------
@@ -402,8 +497,9 @@ function drawHud() {
 /** The controls, for whatever the player is using. Kick is listed once they have it. */
 function drawHints(mine) {
   const hints = usingPad
-    ? [['Stick', 'move'], ['A', 'drop bomb'], ['X', 'throw bomb']]
-    : [['WASD / arrows', 'move'], ['Space', 'drop bomb'], ['E', 'throw bomb']];
+    ? [['Stick', 'move'], ['A', 'drop bomb'], ['X', 'throw bomb'], ['Y', 'hop']]
+    : [[firstPerson() ? 'WASD' : 'WASD / arrows', 'move'], ['Space', 'drop bomb'], ['E', 'throw bomb'], ['Q', 'hop']];
+  if (firstPerson()) hints.splice(1, 0, usingPad ? ['Right stick', 'look'] : ['Mouse or \u2190 \u2192', 'look']);
   if (mine?.kick) hints.push(['Walk into a bomb', 'kick it']);
   const key = JSON.stringify(hints);
   if ($('hints').dataset.key === key) return;
@@ -517,16 +613,18 @@ function bombsNow([a, b, k]) {
   });
 }
 
+const myHeight = (blend) => lerp(hopHeight(mePrev.hop), hopHeight(me.hop), blend);
+
 /** Every living player where they should be drawn right now. */
 function guysNow([a, b, k], blend) {
   const guys = [];
   for (const p of latest.p.values()) {
     if (!p.alive) continue;
     if (p.id === myId && me) {
-      guys.push({ ...me, x: lerp(mePrev.x, me.x, blend), y: lerp(mePrev.y, me.y, blend) });
+      guys.push({ ...me, x: lerp(mePrev.x, me.x, blend), y: lerp(mePrev.y, me.y, blend), height: myHeight(blend) });
     } else {
       const from = a.p.get(p.id) ?? p, to = b.p.get(p.id) ?? p;
-      guys.push({ ...to, x: lerp(from.x, to.x, k), y: lerp(from.y, to.y, k) });
+      guys.push({ ...to, x: lerp(from.x, to.x, k), y: lerp(from.y, to.y, k), height: lerp(hopHeight(from.hop), hopHeight(to.hop), k) });
     }
   }
   return guys.sort((p, q) => p.y - q.y);
@@ -572,11 +670,11 @@ let parade3d = null;
 let want3d = localStorage.getItem('view') !== 'flat';
 
 function showView() {
-  const on = want3d && !!board3d;
+  const on = !!board3d && (want3d || !!room?.first);
   $('board3d').hidden = !on;
   $('parade3d').hidden = !(want3d && parade3d);
   $('parade').hidden = !$('parade3d').hidden;
-  $('view').hidden = !board3d;
+  $('view').hidden = !board3d || !!room?.first; // first person has no flat version
   $('view').textContent = on ? '3D on' : '3D off';
 }
 
@@ -601,18 +699,67 @@ import('./render3d.js').then((r) => {
   showView();
 }).catch(give3dUp);
 
+/** Can a point be seen from our eyes, or is something solid in the way? */
+function inSight(x, height, y, eye) {
+  const far = Math.hypot(x - eye.x, y - eye.y), steps = Math.ceil(far / 0.08);
+  for (let n = 1; n < steps; n++) {
+    const k = n / steps;
+    const cx = Math.round(lerp(eye.x, x, k)), cy = Math.round(lerp(eye.y, y, k));
+    if (grid[idx(cx, cy)] && lerp(eye.height, height, k) < 1) return false;
+  }
+  return true;
+}
+
+/** Text for first person. Names behind walls stay hidden, or they'd give players away. */
+function drawFirstText(g, guys, pixel, blend) {
+  const eye = { x: lerp(mePrev.x, me.x, blend), y: lerp(mePrev.y, me.y, blend), height: 0.52 + myHeight(blend) * 2.3 };
+  textStyle(g, 14);
+  for (const [i, type] of latest.i) {
+    const x = i % W, y = Math.floor(i / W);
+    if (Math.hypot(x - eye.x, y - eye.y) > 4 || !inSight(x, 0.5, y, eye)) continue;
+    const at = pixel(x, -0.05, y);
+    if (at) outlinedText(g, ITEM_LABELS[type], ...at);
+  }
+  for (const p of guys) {
+    const height = 0.5 + p.height * 2.3;
+    if (p.id === myId || !inSight(p.x, height, p.y, eye)) continue;
+    const at = pixel(p.x, height + 0.68, p.y);
+    if (at) outlinedText(g, room?.players.find((q) => q.id === p.id)?.name ?? '', ...at);
+  }
+  const middle = W * T / 2, x = Math.round(me.x), y = Math.round(me.y);
+  g.fillStyle = 'rgba(255,255,255,0.7)';
+  g.fillRect(middle - 2, H * T / 2 - 2, 4, 4);
+  const key = usingPad ? 'X' : 'E';
+  if (latest.st === 'play' && latest.r.some((r) => Math.round(r[1]) === x && Math.round(r[2]) === y)) {
+    textStyle(g, 20);
+    g.fillStyle = Math.floor(performance.now() / 150) % 2 ? '#ff7b6b' : '#ffd23f';
+    outlinedText(g, `Bomb under you! Run, or ${key} to throw`, middle, H * T - 60);
+  } else if (throws < 3 && canThrow()) {
+    textStyle(g, 18);
+    g.fillStyle = '#ffd23f';
+    outlinedText(g, `${key}: throw`, middle, H * T - 60);
+  }
+  if (!document.pointerLockElement && !usingPad) {
+    textStyle(g, 14);
+    outlinedText(g, 'Click to look with the mouse', middle, H * T - 24);
+  }
+}
+
 /** The 3D canvas shows the world. The flat canvas on top of it only holds the text. */
 function draw3d(now, blend, dt) {
   const g = board;
   const at = around(now), guys = guysNow(at, blend), playing = latest.st === 'play' && me?.alive;
+  const first = firstPerson() ? { x: lerp(mePrev.x, me.x, blend), y: lerp(mePrev.y, me.y, blend), height: myHeight(blend), yaw, pitch } : null;
+  const near = (x, y) => first && Math.hypot(x - first.x, y - first.y) < 0.6;
   const tile = (i) => ({ x: i % W, y: Math.floor(i / W) });
   const toScreen = board3d.draw({
-    grid, now, dt,
+    grid, now, dt, first,
     shake: calm.matches ? 0 : shake,
-    guys: guys.map((p) => ({ id: p.id, x: p.x, y: p.y, dir: p.dir, moving: p.moving, color: colorOf(p.id) })),
+    guys: guys.filter((p) => !first || p.id !== myId).map((p) => ({ id: p.id, x: p.x, y: p.y, dir: p.dir, moving: p.moving, height: p.height, color: colorOf(p.id) })),
     bombs: bombsNow(at).map(({ rx, ry, z, fuse, owner }) => ({
       x: rx + (fuse < TPS ? Math.sin(now / 18) * 0.025 : 0), y: ry, z, color: colorOf(owner),
-      hot: fuse < TPS && Math.floor(fuse / 3) % 2 === 1, size: 1 + Math.sin(fuse / 4) * 0.05, spin: z ? now / 90 : 0,
+      hot: fuse < TPS && Math.floor(fuse / 3) % 2 === 1, size: (1 + Math.sin(fuse / 4) * 0.05) * (!z && near(rx, ry) ? 0.45 : 1), // or our eyes would be inside it
+      spin: z ? now / 90 : 0,
     })),
     fires: latest.f.map(([i, ttl, kind]) => ({ ...tile(i), ttl, kind })),
     items: latest.i.map(([i, type]) => ({ ...tile(i), type })),
@@ -622,14 +769,15 @@ function draw3d(now, blend, dt) {
       x: p.x / T - 0.5, y: p.y / T - 0.5, color: p.color, size: p.size / T, age: 1 - p.life / p.born,
     })),
   });
-  const pixel = (x, height, y) => toScreen(x, height, y).map((n, i) => Math.round(n * (i ? H : W) * T));
+  const pixel = (x, height, y) => toScreen(x, height, y)?.map((n, i) => Math.round(n * (i ? H : W) * T));
 
   g.clearRect(0, 0, W * T, H * T);
+  if (first) return drawFirstText(g, guys, pixel, blend);
   textStyle(g, 11);
   for (const [i, type] of latest.i) outlinedText(g, ITEM_LABELS[type], ...pixel(i % W, 0, Math.floor(i / W) + 0.55));
   textStyle(g, 14);
   for (const p of guys) {
-    const [x, y] = pixel(p.x, 1.1, p.y - 0.42);
+    const [x, y] = pixel(p.x, 1.1 + p.height * 2.3, p.y - 0.42);
     outlinedText(g, room?.players.find((q) => q.id === p.id)?.name ?? '', x, y);
   }
   if (!me) return;
@@ -650,7 +798,7 @@ function draw(now, blend, dt) {
   }
   shake = Math.max(0, shake - dt * 22);
   stepParticles(dt);
-  if (board3d && want3d) {
+  if (board3d && (want3d || room?.first)) {
     try {
       return draw3d(now, blend, dt);
     } catch (err) {
@@ -707,7 +855,7 @@ function draw(now, blend, dt) {
 
   for (const [i, ttl, kind] of latest.f) drawFire(g, i, ttl, kind, now);
 
-  for (const p of guys) drawGuy(g, colorOf(p.id), p.dir, p.moving, now, (p.x + 0.5) * T, (p.y + 0.5) * T);
+  for (const p of guys) drawGuy(g, colorOf(p.id), p.dir, p.moving, now, (p.x + 0.5) * T, (p.y + 0.5 - p.height) * T);
   for (const r of bombs) if (r.z) drawBomb(r); // in the air, so above the monkeys
   // Names go on after everyone is drawn, so no monkey covers one.
   textStyle(g, 14);

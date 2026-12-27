@@ -1,7 +1,7 @@
 // One round of the game. No networking in here, so it can be tested directly.
 import {
   W, H, TPS, EMPTY, WALL, CRATE, FUSE, FIRE_TICKS, ROUND_TICKS, BREACH_EVERY,
-  MAX_ROCKETS, MAX_RANGE, MAX_SPEED, DX, DY, SPIRAL, idx, stepSize, move,
+  MAX_ROCKETS, MAX_RANGE, MAX_SPEED, DX, DY, HOP_TICKS, HOP_REST, SPIRAL, idx, advance,
 } from './public/shared.js';
 
 const SPAWNS = [[1, 1], [13, 11], [13, 1], [1, 11], [7, 1], [7, 11], [1, 7], [13, 5]];
@@ -47,15 +47,15 @@ export class Game {
 
     this.players = new Map(ids.map((id, i) => [id, {
       id, x: spots[i][0], y: spots[i][1], dir: 3, moving: false, alive: true,
-      speed: 0, rockets: 1, range: 2, kick: false,
+      speed: 0, rockets: 1, range: 2, kick: false, hop: 0,
       queue: [], credit: 0, ack: 0,
     }]));
   }
 
-  input(id, seq, dir, fire, toss = false) {
+  input(id, seq, dir, fire, toss = false, hop = false, face = 0) {
     const p = this.players.get(id);
     if (!p) return;
-    p.queue.push({ seq, dir, fire, toss });
+    p.queue.push({ seq, dir, fire, toss, hop, face });
     if (p.queue.length > MAX_QUEUE) p.ack = p.queue.shift().seq;
   }
 
@@ -89,17 +89,14 @@ export class Game {
     // catch up after a gap without ever moving faster than real time overall.
     p.credit = Math.min(p.credit + 1, MAX_CREDIT);
     for (let n = 0; n < 3 && p.queue.length && p.credit >= 1; n++) {
-      const { seq, dir, fire, toss } = p.queue.shift();
+      const { seq, dir, fire, toss, hop, face } = p.queue.shift();
       p.credit--;
       p.ack = seq;
       p.moving = false;
       if (!active || !p.alive) continue;
-      if (dir) {
-        p.dir = dir;
-        p.moving = true;
-        move(p, dir, stepSize(p.speed), this.solid);
-        if (p.kick) this.tryKick(p, dir);
-      }
+      advance(p, { d: dir, j: hop, f: face }, this.solid);
+      if (p.hop === HOP_TICKS + HOP_REST) this.events.push(['hop', p.x, p.y, p.id]);
+      if (p.moving && p.kick) this.tryKick(p, dir);
       this.pickUp(p);
       if (fire && !this.result) this.plant(p);
       if (toss && !this.result) this.throwRocket(p);
@@ -300,7 +297,7 @@ export class Game {
       k: this.tick,
       p: [...this.players.values()].map((p) => [
         p.id, p.x, p.y, p.dir, p.moving ? 1 : 0, p.alive ? 1 : 0,
-        p.speed, p.rockets, p.range, p.kick ? 1 : 0, p.ack]),
+        p.speed, p.rockets, p.range, p.kick ? 1 : 0, p.ack, p.hop]),
       r: this.rockets.map((r) => [r.id, r2(r.x), r2(r.y), r.fuse, r.owner]),
       air: this.flying.map((r) => {
         const { t, ticks, dist } = r.flight, k = t / ticks;

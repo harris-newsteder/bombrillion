@@ -76,6 +76,31 @@ export function move(p, dir, dist, solid) {
   else if (past < 0) p[along] = -past <= dist ? cell : p[along] + s * dist;
 }
 
+export const HOP_TICKS = 24; // time in the air
+export const HOP_REST = 24; // then this long before the next hop
+
+/** How far through its arc a hop is, from 0 on the ground to 1 at the top. */
+export function hopHeight(hop) {
+  const t = (HOP_TICKS + HOP_REST - hop) / HOP_TICKS;
+  return hop > HOP_REST ? 4 * t * (1 - t) : 0;
+}
+
+/**
+ * Apply one input to a player: d is the direction to move, j asks for a hop, and
+ * f is the way to face, if that isn't the way they're moving. p.hop counts down.
+ */
+export function advance(p, { d, j, f }, solid) {
+  p.moving = false;
+  if (p.hop) p.hop--;
+  else if (j) p.hop = HOP_TICKS + HOP_REST;
+  if (d && p.hop <= HOP_REST) { // hops are on the spot
+    p.dir = d;
+    p.moving = true;
+    move(p, d, stepSize(p.speed), solid);
+  }
+  if (f) p.dir = f;
+}
+
 /** Interior tiles, spiralling inwards from the top left. */
 export const SPIRAL = (() => {
   const out = [];

@@ -4,7 +4,10 @@ import { W, H, WALL, CRATE, FIRE_TICKS, COLORS } from './shared.js';
 
 const SEE_THROUGH = { alpha: true, antialias: true, premultipliedAlpha: true };
 const FLOATS = 20; // per instance: a 4x4 matrix, then red, green, blue and glow
-const WATER = 2; // a glow value that means "draw this as the sea"
+// Glow values above 1 pick a pattern to draw instead.
+const WATER = 2, BRICK = 3, WOOD = 4, LAVA = 5, PAVING = 6;
+export const WALL_HEIGHT = 1; // of anything that blocks the view in first person
+const EYE = 0.52, HOP = 2.3; // eye level, and how much higher the top of a hop is
 
 // ---------- maths (4x4 matrices, stored by column) ----------
 
@@ -164,10 +167,15 @@ precision highp sampler2DShadow;
 in vec3 world, facing, local;
 in vec4 color, sunSpot;
 uniform vec3 eye;
-uniform float time;
+uniform float time, night, haze;
 out vec4 result;
 const vec3 SUN = vec3(-0.41, 0.82, 0.40);
 vec3 screen(vec3 c) { return pow(min(c, 1.0), vec3(1.0 / 2.2)); }
+/** Night closes in with distance. Bright things carry further. */
+vec3 fogged(vec3 c, float glow) {
+  float d = length(world - eye) * haze;
+  return mix(c, vec3(0.006, 0.010, 0.022), night * (1.0 - exp(-d * d)) * (1.0 - 0.75 * glow));
+}
 `;
 
 const SOLID = `${SHARED}
@@ -182,26 +190,61 @@ float sunlight() {
   }
   return sum / 4.0;
 }
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+/** Chunky textures, as on an old maze screensaver. Returns a colour, and its glow in a. */
+vec4 pattern(vec3 n, float kind, vec3 tint) {
+  vec2 uv = (abs(n.y) > 0.5 ? world.xz : abs(n.x) > 0.5 ? world.zy + vec2(0.0, 0.5) : world.xy + vec2(0.0, 0.5)) + 0.5;
+  uv = (floor(uv * 32.0) + 0.5) / 32.0;
+  float near = 1.0 - smoothstep(7.0, 14.0, length(world - eye)), speck = 0.88 + 0.24 * hash(uv);
+  vec2 cell = fract(uv);
+  vec3 c = tint;
+  float glow = 0.0;
+  if (kind < 3.5) { // bricks
+    float row = floor(uv.y * 5.0), along = uv.x * 2.0 + 0.5 * mod(row, 2.0);
+    c *= (0.7 + 0.5 * hash(vec2(floor(along), row))) * speck;
+    if (fract(along) < 0.07 || fract(uv.y * 5.0) < 0.16) c = vec3(0.16, 0.15, 0.13) * speck;
+  } else if (kind < 4.5) { // a wooden box: planks in a frame, with a brace
+    c *= (0.72 + 0.4 * hash(vec2(floor(cell.x * 5.0), 3.0))) * speck;
+    if (fract(cell.x * 5.0) < 0.16) c *= 0.4;
+    vec2 edge = min(cell, 1.0 - cell);
+    if (min(edge.x, edge.y) < 0.12 || abs(cell.x - cell.y) < 0.08) c = tint * 1.35 * speck;
+    if (abs(min(edge.x, edge.y) - 0.13) < 0.016) c *= 0.35;
+    if (min(edge.x, edge.y) < 0.02) c *= 0.3;
+  } else if (kind < 5.5) { // rock with lava in its cracks
+    c *= 0.6 + 0.8 * hash(floor(uv * 8.0));
+    float crack = abs(sin(uv.x * 9.0 + 2.0 * sin(uv.y * 7.0)) + sin(uv.y * 11.0 + 1.5 * sin(uv.x * 5.0)));
+    if (crack < 0.16) { c = vec3(1.0, 0.22, 0.02); glow = 1.0; }
+  } else { // paving
+    c *= (0.82 + 0.3 * hash(floor(uv * 2.0))) * speck;
+    if (min(fract(uv.x * 2.0), fract(uv.y * 2.0)) < 0.07) c *= 0.55;
+  }
+  return vec4(mix(tint * 0.8, c, near), glow * near);
+}
 void main() {
-  if (color.a > 1.5) {
+  if (color.a > 1.5 && color.a < 2.5) {
     vec2 far = max(max(vec2(-1.3) - world.xz, world.xz - vec2(${W}.3, ${H}.3)), 0.0);
     float shore = length(far);
     float wave = sin(world.x * 1.9 + time) + sin(world.z * 2.6 - time * 1.3 + sin(world.x * 1.3));
     vec3 c = mix(vec3(0.05, 0.55, 0.55), vec3(0.01, 0.17, 0.26), smoothstep(0.0, 3.0, shore));
     c += 0.10 * smoothstep(1.3, 1.9, wave);
     c = mix(c, vec3(0.85, 0.95, 0.92), 1.0 - smoothstep(0.04, 0.2, abs(shore - 0.3 - 0.1 * sin(time * 1.4 + world.x + world.z))));
-    result = vec4(screen(c), 1.0);
+    result = vec4(screen(fogged(c * (1.0 - 0.75 * night), 0.0)), 1.0);
     return;
   }
   vec3 n = normalize(facing);
+  vec4 paint = color.a > 2.5 ? pattern(n, color.a, color.rgb) : color;
   vec3 light = mix(vec3(0.34, 0.28, 0.22), vec3(0.42, 0.50, 0.60), n.y * 0.5 + 0.5);
-  light += vec3(1.05, 0.94, 0.74) * max(dot(n, SUN), 0.0) * sunlight();
+  light *= mix(1.0, 0.17, night);
+  light += mix(vec3(1.05, 0.94, 0.74), vec3(0.16, 0.22, 0.36), night) * max(dot(n, SUN), 0.0) * sunlight();
+  vec3 lamp = eye - world; // a weak light carried by the player
+  light += night * vec3(0.80, 0.58, 0.36) * (0.35 + 0.65 * max(dot(n, normalize(lamp)), 0.0)) / (1.0 + 0.4 * dot(lamp, lamp));
   for (int i = 0; i < 8; i++) {
     vec3 d = fires[i].xyz - world;
     light += vec3(2.4, 0.9, 0.2) * fires[i].w * (0.5 + 0.5 * dot(n, normalize(d))) / (1.0 + 1.5 * dot(d, d));
   }
   vec3 shine = vec3(0.10) * pow(max(dot(reflect(-SUN, n), normalize(eye - world)), 0.0), 24.0);
-  result = vec4(screen(mix(color.rgb * light + shine, color.rgb, color.a)), 1.0);
+  vec3 lit = mix(paint.rgb * light + shine * (1.0 - night), paint.rgb, paint.a);
+  result = vec4(screen(fogged(lit, paint.a)), 1.0);
 }`;
 
 // The clear ball around a monkey: tinted at its rim, with bands that show it rolling.
@@ -215,8 +258,8 @@ void main() {
   float cap = smoothstep(0.90, 0.92, abs(local.y));
   float glint = pow(max(dot(reflect(-SUN, n), v), 0.0), 70.0);
   float alpha = max(mix(0.16, 1.0, min(1.0, rim * 1.6)), max(band * 0.6, cap * 0.7));
-  vec3 c = color.rgb * (0.75 + 0.35 * max(dot(n, SUN), 0.0)) + glint;
-  result = vec4(screen(c), min(1.0, alpha + glint));
+  vec3 c = color.rgb * (0.75 + 0.35 * max(dot(n, SUN), 0.0)) * (1.0 - 0.5 * night) + glint;
+  result = vec4(screen(fogged(c, 0.2)), min(1.0, alpha + glint));
 }`;
 
 const NOTHING = `#version 300 es
@@ -296,7 +339,11 @@ function jungle(b, x, z) {
       [Math.cos(a) * 0.24, 0.32, Math.sin(a) * 0.24], [0.3, 0.26 + 0.04 * ((i + n) % 3), 0.3], [0, a, 0]);
   }
   if (n === 1) b.at(m, 'ball', '#ff5f8a', [0.1, 0.6, 0.12], cube(0.08), undefined, 0.2);
-  const side = x === 0 ? -1 : x === W - 1 ? 1 : 0;
+  palm(b, x, z);
+}
+
+function palm(b, x, z) {
+  const m = transform([x, 0, z]), side = x === 0 ? -1 : x === W - 1 ? 1 : 0;
   // Palms lean away from the arena, and none stand in front, where they'd hide players.
   if (z < H - 1 && (side ? z % 4 === 0 : z === 0 && x % 4 === 3)) {
     const p = multiply(m, transform([side * 0.2, 0.2, side ? 0 : -0.25], cube(1), [side ? 0 : -0.15, 0, -side * 0.2]));
@@ -321,14 +368,15 @@ function coconut(b, m, color, hot, now) {
   b.at(m, 'ball', '#ffd23f', [0, 0.89, -0.1], cube(0.06 + 0.03 * Math.sin(now / 25)), undefined, 1);
 }
 
-function upgrade(b, type, x, z, now) {
+function upgrade(b, type, x, z, now, first) {
   const pad = { rocket: '#bfe8d8', range: '#4b2a2a', speed: '#3fbf7f', kick: '#f3dfae' }[type];
-  b.put('tube', transform([x, 0.01, z], [0.42, 0.05, 0.42]), '#fff8e6');
-  b.put('tube', transform([x, 0.03, z], [0.35, 0.05, 0.35]), pad, 0.35);
-  const m = transform([x, 0.2 + 0.05 * Math.sin(now / 260 + x), z], cube(1.1), [0.9, Math.sin(now / 500 + x) * 0.4, 0]);
+  const s = first ? 0.6 : 1; // small enough to see past, up close
+  b.put('tube', transform([x, 0.01, z], [0.42 * s, 0.05 * s, 0.42 * s]), '#fff8e6');
+  b.put('tube', transform([x, 0.03 * s, z], [0.35 * s, 0.05 * s, 0.35 * s]), pad, 0.35);
+  const m = transform([x, 0.2 * s + 0.05 * Math.sin(now / 260 + x), z], cube(1.1 * s), first ? [0, now / 500 + x, 0] : [0.9, Math.sin(now / 500 + x) * 0.4, 0]);
   if (type === 'rocket') coconut(b, multiply(m, transform([0, 0, 0], cube(0.68))), '#f25f4c', false, now);
   if (type === 'range') {
-    const flame = multiply(m, transform([0, 0.15, 0.1], cube(1), [-1.3, 0, 0])); // laid back, to show its shape
+    const flame = multiply(m, transform([0, 0.15, 0.1], cube(1), [first ? 0 : -1.3, 0, 0])); // laid back, to show its shape from above
     b.at(flame, 'ball', '#f0532d', [0, 0, 0], [0.2, 0.19, 0.12], undefined, 0.5);
     b.at(flame, 'cone', '#f0532d', [0, 0.05, 0], [0.18, 0.42, 0.11], undefined, 0.5);
     b.at(flame, 'ball', '#ffd23f', [0, -0.02, 0.07], [0.11, 0.12, 0.08], undefined, 1);
@@ -371,6 +419,45 @@ function monkey(b, m, color, now, moving) {
   for (let i = 0; i < 4; i++) { // tail
     b.at(m, 'ball', fur, [Math.sin(i + now / 250) * 0.03, -0.22 + i * 0.05, -0.14 - Math.sin(i * 0.9) * 0.08], cube(0.035));
   }
+}
+
+/** The arena as a maze at night: solid blocks, so there are no gaps to peek through. */
+function maze(b, grid, falling) {
+  const block = (x, z, height, color, look) => b.put('box', transform([x, height / 2, z], [1, height, 1]), color, look);
+  for (let z = 0; z < H; z++) {
+    for (let x = 0; x < W; x++) {
+      const c = grid[z * W + x], edge = !x || !z || x === W - 1 || z === H - 1;
+      b.put('box', transform([x, -0.05, z], [1, 0.1, 1]), '#d2b172', PAVING);
+      if (edge) {
+        block(x, z, 1.25, '#b0402c', BRICK);
+        palm(b, x, z);
+      } else if (c === CRATE) block(x, z, WALL_HEIGHT, '#b98a3c', WOOD);
+      else if (c === WALL && (x % 2 || z % 2)) {
+        if (!falling.has(z * W + x)) block(x, z, WALL_HEIGHT, '#4a3c37', LAVA);
+      } else if (c === WALL) {
+        block(x, z, WALL_HEIGHT, '#6f8a78', BRICK);
+        for (let i = 0; i < 4; i++) { // a tiki face watching each way
+          const m = transform([x, 0, z], cube(1), [0, i * Math.PI / 2, 0]);
+          for (const s of [-1, 1]) {
+            b.at(m, 'box', '#1a211e', [s * 0.2, 0.66, 0.5], [0.26, 0.16, 0.03]);
+            b.at(m, 'ball', '#ff7a1f', [s * 0.19, 0.65, 0.51], [0.06, 0.045, 0.03], undefined, 1);
+            b.at(m, 'box', '#8fa297', [s * 0.2, 0.78, 0.52], [0.32, 0.08, 0.08], [0, 0, s * 0.3]);
+          }
+          b.at(m, 'box', '#8fa297', [0, 0.52, 0.52], [0.12, 0.26, 0.1]);
+          b.at(m, 'box', '#1a211e', [0, 0.27, 0.5], [0.54, 0.18, 0.03]);
+          for (const s of [-0.18, 0, 0.18]) b.at(m, 'box', '#d8e2da', [s, 0.32, 0.51], [0.09, 0.08, 0.03]);
+        }
+      }
+    }
+  }
+  // The horizon: a moon, some stars, and the volcano.
+  b.put('ball', transform([24, 19, -34], cube(2.4)), '#f4ecd0', 1);
+  for (let i = 0; i < 90; i++) {
+    const a = i * 2.4, up = 6 + (i * 7.3) % 30;
+    b.put('box', transform([7 + Math.cos(a) * 48, up, 6 + Math.sin(a) * 48], cube(0.1 + (i % 3) * 0.05)), '#dfe8ff', 1);
+  }
+  b.put('cone', transform([2, -1, -36], [17, 17, 12]), '#2a1712', 0.4);
+  b.put('ball', transform([2, 15, -36], [1.9, 1.3, 1.9]), '#ff5a1a', 1);
 }
 
 function fire(b, x, z, ttl, kind, now) {
@@ -473,7 +560,7 @@ function createRenderer(canvas) {
 
   return {
     upload,
-    render({ camera, eye, sunCamera, batches, balls, fires = [], time }) {
+    render({ camera, eye, sunCamera, batches, balls, fires = [], time, night = 0, haze = 0 }) {
       const scale = Math.min(devicePixelRatio || 1, 2);
       const w = Math.min(1600, Math.max(1, Math.round(canvas.clientWidth * scale)));
       const h = Math.max(1, Math.round(w * canvas.clientHeight / Math.max(1, canvas.clientWidth)));
@@ -491,7 +578,7 @@ function createRenderer(canvas) {
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, w, h);
-      gl.clearColor(0, 0, 0, 0);
+      gl.clearColor(...(night ? [0.055, 0.075, 0.12, 1] : [0, 0, 0, 0]));
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.bindTexture(gl.TEXTURE_2D, shadowMap);
       const lights = new Float32Array(32);
@@ -502,6 +589,8 @@ function createRenderer(canvas) {
         if (at.sunCamera) gl.uniformMatrix4fv(at.sunCamera, false, sunCamera);
         gl.uniform3fv(at.eye, eye);
         if (at.time) gl.uniform1f(at.time, time);
+        gl.uniform1f(at.night, night);
+        gl.uniform1f(at.haze, haze);
         if (at.fires) gl.uniform4fv(at.fires, lights);
         if (p === solid.p) {
           for (const b of batches) drawBatch(b);
@@ -536,9 +625,10 @@ class Rollers {
     r.yaw += Math.atan2(Math.sin(gap), Math.cos(gap)) * Math.min(1, dt * 16);
 
     const color = COLORS[guy.color], bob = guy.moving ? Math.abs(Math.sin(now / 55)) * 0.03 : 0;
-    const middle = [guy.x, BALL, guy.y];
+    const up = (guy.height ?? 0) * HOP;
+    const middle = [guy.x, BALL + up, guy.y];
     // Lean back towards the camera, so the scowl shows from above.
-    const lean = transform([guy.x, BALL - 0.02 + bob, guy.y], cube(1.25), [guy.lean ?? -0.75, 0, 0]);
+    const lean = transform([guy.x, BALL - 0.02 + bob + up, guy.y], cube(1.25), [guy.lean ?? -0.75, 0, 0]);
     monkey(solids, multiply(lean, transform([0, 0, 0], cube(1), [0, r.yaw, 0])), color, now, guy.moving);
     balls.put('ball', multiply(transform(middle, cube(BALL)), r.spin), color);
   }
@@ -559,13 +649,16 @@ export function createBoard(canvas) {
   const sunCamera = sunCameraFor([7, 0, 6], 11.5, 11.5);
   const scenery = new Batch(), moving = new Batch(), balls = new Batch(), rollers = new Rollers();
   let builtFrom = null;
+  let builtFirst = false; // was the scenery last built for first person?
   let falling = new Map(); // boulders still in the air: tile -> seconds left
 
-  function buildScenery(grid) {
+  function buildScenery(grid, first) {
     scenery.clear();
     scenery.put('box', transform([7, -0.75, 6], [70, 0.1, 70]), '#0c5a63', WATER);
     scenery.put('box', transform([7, -0.35, 6], [W + 1.2, 0.6, H + 1.2]), '#c9a765');
-    for (let y = 0; y < H; y++) {
+    builtFirst = first;
+    if (first) maze(scenery, grid, falling);
+    for (let y = 0; y < H && !first; y++) {
       for (let x = 0; x < W; x++) {
         const c = grid[y * W + x], edge = !x || !y || x === W - 1 || y === H - 1;
         if (edge) { jungle(scenery, x, y); continue; }
@@ -583,13 +676,13 @@ export function createBoard(canvas) {
     /** The volcano hit a tile, so show the boulder coming down. */
     drop(x, y) { falling.set(y * W + x, 0.16); builtFrom = null; },
 
-    draw({ grid, guys, bombs, fires, items, target, warnings, particles, shake, now, dt }) {
+    draw({ grid, guys, bombs, fires, items, target, warnings, particles, shake, now, dt, first = null }) {
       let landed = false;
       for (const [i, left] of falling) {
         if (left - dt > 0) falling.set(i, left - dt);
         else { falling.delete(i); landed = true; }
       }
-      if (grid !== builtFrom || landed) buildScenery(grid);
+      if (grid !== builtFrom || landed || !!first !== builtFirst) buildScenery(grid, !!first);
       moving.clear();
       balls.clear();
 
@@ -611,7 +704,7 @@ export function createBoard(canvas) {
           }
         }
       }
-      for (const { x, y, type } of items) upgrade(moving, type, x, y, now);
+      for (const { x, y, type } of items) upgrade(moving, type, x, y, now, !!first);
       for (const { x, y, z, color, hot, size, spin } of bombs) {
         coconut(moving, transform([x, z, y], cube(size), [spin, 0, 0]), COLORS[color], hot, now);
       }
@@ -619,19 +712,30 @@ export function createBoard(canvas) {
       for (const { x, y, color, size, age } of particles) {
         moving.put('box', transform([x, 0.3 + age * (1 - age) * 5, y], cube(size), [age * 9, age * 7, 0]), color, 0.25);
       }
-      for (const guy of guys) rollers.draw(moving, balls, guy, now, dt);
+      for (const guy of guys) rollers.draw(moving, balls, first ? { ...guy, lean: 0 } : guy, now, dt);
       rollers.keep(new Set(guys.map((g) => g.id)));
       renderer.upload(moving);
       renderer.upload(balls);
 
       const jolt = () => (Math.random() - 0.5) * shake * 0.0035;
-      const camera = shake ? multiply(transform([jolt(), jolt(), 0]), view.vp) : view.vp;
+      let { vp, eye } = view;
+      if (first) {
+        // Sit back a little, still inside our own tile, or a wall ahead would fill the view.
+        const back = 0.3;
+        eye = [first.x - Math.sin(first.yaw) * back, EYE + first.height * HOP, first.y + Math.cos(first.yaw) * back];
+        const pitch = first.pitch - first.height * 0.42; // look down over the walls
+        const ahead = [Math.sin(first.yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(first.yaw) * Math.cos(pitch)];
+        vp = multiply(perspective(1.35, W / H, 0.04, 90), lookAt(eye, eye.map((n, i) => n + ahead[i])));
+      }
+      const camera = shake ? multiply(transform([jolt(), jolt(), 0]), vp) : vp;
       renderer.render({
-        camera, eye: view.eye, sunCamera, batches: [scenery, moving], balls, time: now / 1000,
+        camera, eye, sunCamera, batches: [scenery, moving], balls, time: now / 1000,
+        night: first ? 1 : 0, haze: first ? 0.21 - 0.165 * first.height : 0,
         // Blast centres light their surroundings, the freshest ones first.
         fires: fires.filter((f) => !f.kind).sort((a, b) => b.ttl - a.ttl).map((f) => [f.x, 0.7, f.y, f.ttl / FIRE_TICKS]),
       });
-      return (x, height, y) => {
+      return (x, height, y) => { // null if it's behind the camera
+        if (camera[3] * x + camera[7] * height + camera[11] * y + camera[15] < 0.1) return null;
         const [px, py] = project(camera, [x, height, y]);
         return [(px + 1) / 2, (1 - py) / 2];
       };

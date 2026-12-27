@@ -57,6 +57,7 @@ function lanAddress() {
 class Room {
   constructor(code) {
     this.code = code;
+    this.first = true; // first-person view, for everyone or no one, to be fair
     this.players = []; // { id, token, name, color, wins, ws, away }
     this.nextId = 1;
     this.target = 3;
@@ -100,7 +101,7 @@ class Room {
   announce() {
     const msg = JSON.stringify({
       t: 'room', state: this.state, target: this.target, winner: this.winner,
-      host: this.host?.id ?? null, solo: this.solo,
+      host: this.host?.id ?? null, solo: this.solo, first: this.first,
       players: this.players.map((p) => ({
         id: p.id, name: p.name, color: p.color, wins: p.wins, online: !!p.ws,
       })),
@@ -221,9 +222,13 @@ wss.on('connection', (ws) => {
     }
 
     if (m.t === 'i') {
-      if (Number.isInteger(m.s) && [0, 1, 2, 3, 4].includes(m.d)) room.game?.input(me.id, m.s, m.d, m.b === 1, m.h === 1);
+      if (Number.isInteger(m.s) && [0, 1, 2, 3, 4].includes(m.d)) room.game?.input(me.id, m.s, m.d, m.b === 1, m.h === 1, m.j === 1, [1, 2, 3, 4].includes(m.f) ? m.f : 0);
     } else if (room.host === me && room.state === 'lobby') {
       if (m.t === 'start') room.startMatch();
+      if (m.t === 'view') {
+        room.first = m.first === true;
+        room.announce();
+      }
       if (m.t === 'target' && [1, 3, 5].includes(m.n)) {
         room.target = m.n;
         room.announce();
