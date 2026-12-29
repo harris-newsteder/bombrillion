@@ -1,8 +1,8 @@
 # Bombrillion
 
-An online versus game for 2 to 8 players. You are an evil monkey in a ball on a
-tropical island. Drop coconut bombs, blast crates, grab upgrades, and be the last
-monkey standing.
+An online versus game for 2 to 8 players. You are a cute monkey riding on
+top of a ball on a tropical island, armed each round with either a
+charge-up laser or a coconut bazooka. Be the last monkey standing.
 
 ## Run it
 
@@ -38,46 +38,37 @@ single instance, because rooms live in memory.
 
 ## Controls
 
-| Action | Keyboard | Gamepad |
+| Action | Keyboard and mouse | Gamepad |
 | --- | --- | --- |
-| Move | WASD or arrow keys | D-pad or left stick |
-| Drop a bomb | Click or Enter | A or B |
-| Throw a bomb | E or right-click | X |
-| Hop to peek over the boxes | Space, standing still | Y |
-| Leap over what's ahead | Space, while moving | Y |
-| Look around, in first person | Mouse, or left and right arrows | Right stick |
+| Roll | WASD or arrow keys | D-pad or left stick |
+| Aim | Mouse | Right stick |
+| Fire (hold to charge the laser) | Click, Space or Enter | A, B, RB or RT |
 
-In first person, click the game to look with the mouse and Esc to let it go. While the
-mouse is captured, left-click drops a bomb and right-click throws one.
+Without a mouse or right stick, you aim the way you are rolling.
 
 ## Rules
 
-- Coconut bombs go off after 2.5 seconds and set off any bomb they reach.
-- Throw the bomb you're standing on, or the one in front of you. It flies three tiles,
-  over walls and crates, and further if that spot is taken. Its fuse waits while it's
-  in the air.
-- A leap clears one or two tiles of anything: crates, bombs, pillars or the Gorilla. It
-  needs a free tile to land on, or it's just a hop. Leaping over the Gorilla confuses it.
-- A thrown bomb that hits someone bounces off and stuns them for a second.
-- The Gorilla is let loose after 15 seconds. It heads for the loudest noise it can hear,
-  smashes through crates, and catches anyone it touches. Rolling, hopping, bombs and
-  blasts all make noise, and standing still makes none. It's slower than any player.
-  A blast stuns it for 4 seconds, and a thrown bomb for 2.
-- Players who are out become ghosts, who drift through walls. Every 10 seconds a ghost
-  can screech (the button for dropping a bomb), which puts out the light of anyone
-  within about two tiles for 4 seconds. The Gorilla hears it too.
-- The host picks the view for the whole room: first person, or from above.
-- A hop lasts under a second. You can't move during it, everyone can see you, and
-  blasts still hit you.
-- Crates can hide upgrades: extra bomb, longer range, more speed, or kick
-  (walk into a bomb to slide it).
-- After 2 minutes the volcano erupts, and boulders close in from the edges.
+- The balls have weight: they take a moment to get going, and roll on when you let go.
+  Push the other way to brake. They roll in any direction, and knock into walls and each other.
+- Weapons are dealt at random each round, as evenly as possible. Either one knocks a
+  monkey out in one hit.
+- **Laser:** hold the trigger for 1.25 seconds and it fires by itself. Let go early and the
+  charge is lost. After a shot it needs a second to cool down. It goes through monkeys, but
+  walls stop it. Everyone can see and hear it charging.
+- **Bazooka:** coconuts fly straight, bounce off the first wall they hit, and explode on
+  the next. They also explode on hitting a monkey or another coconut. You can have two in
+  the air at once. Blasts are round, go through walls, and destroy bananas.
+- Your own coconut can hit you once it has bounced, except in the first moment after you
+  shoot. Any blast can get you, including your own.
+- The tiki heads stand somewhere new every round. Nothing can break them.
+- Bananas keep appearing on the sand. Each makes you faster.
+- After 2 minutes the volcano erupts, and lava closes in from the edges.
 - If the last players go down together, the round is a draw.
 - Anyone who joins mid-round plays from the next round.
 
 ## Where things are
 
-- `public/shared.js`: board size, timings, and movement, used by server and browser
+- `public/shared.js`: sizes, timings, rolling, and both weapons, used by server and browser
 - `game.js`: the rules of a round
 - `server.js`: web server, rooms, and match flow
 - `public/client.js`: menus, input, movement prediction, and drawing

@@ -1,108 +1,137 @@
 // One round of the game. No networking in here, so it can be tested directly.
 import {
-  W, H, TPS, EMPTY, WALL, CRATE, FUSE, FIRE_TICKS, ROUND_TICKS, BREACH_EVERY,
-  MAX_ROCKETS, MAX_RANGE, MAX_SPEED, DX, DY, HOP_TICKS, HOP_REST, HOP_RISE, hopHeight, SPIRAL, idx, advance,
+  TPS, ARENA, ROUND_TICKS, BLAST_TICKS, BLAST_RADIUS, WEAPONS, MAX_SPEED, RADIUS, BEAM_RADIUS,
+  SHELL_SPEED, SHELL_RADIUS, MAX_SHELLS, lavaAt, roll, settle, bump, trigger, beamEnd, fly,
 } from './public/shared.js';
 
-const SPAWNS = [[1, 1], [13, 11], [13, 1], [1, 11], [7, 1], [7, 11], [1, 7], [13, 5]];
-const CRATE_CHANCE = 0.6;
-const ITEM_CHANCE = 0.35;
-const ITEM_BAG = ['rocket', 'rocket', 'rocket', 'range', 'range', 'range', 'speed', 'speed', 'kick'];
-const SLIDE = 8 / TPS;
-const THROW = 3; // tiles a thrown bomb flies, or further if that spot is taken
-const STUN = TPS; // after being hit by a thrown bomb
-const STUN_GRACE = 2.5 * TPS; // from one hit until the next can stun the same player
-
-const SCREECH_RANGE = 2.5; // a ghost's, in tiles
-const SCREECH_REST = 10 * TPS;
-const DARK = 4 * TPS; // how long a screech puts a player's light out
-
-const GORILLA_AT = 15 * TPS; // when it's let loose
-const GORILLA_WALK = 2.5 / TPS; // slower than any player...
-const GORILLA_CHASE = 3.5 / TPS; // ...even when it can see one
-const GORILLA_STUN = 4 * TPS; // from a blast
-const GORILLA_BONK = 2 * TPS; // stunned by a thrown bomb
-const GORILLA_LOST = Math.round(0.9 * TPS); // confused by a player leaping over it
-const GORILLA_SMASH = Math.round(0.8 * TPS); // to break a crate in its way
-const GORILLA_SIGHT = 6; // tiles, in a straight line
-// How loud things are. It goes to whatever seems loudest from where it is.
-const LOUD = { step: 1.4, plant: 4, hop: 6, throw: 6, screech: 10, boom: 14 };
-const TOO_QUIET = 0.6;
-
+const SPAWNS = [[1, 1], [13, 11], [13, 1], [1, 11], [7, 1], [7, 11], [1, 6], [13, 6]];
+const WALLS = 11; // rows of tiki heads, or fewer if they don't fit
+const GAP = 1.1; // left around every wall, so that a ball always fits through
+const START_ITEMS = 4;
+const ITEM_EVERY = 5 * TPS; // upgrades keep turning up on the sand...
+const MAX_ITEMS = 5; // ...until this many are waiting
+const ITEM_REACH = RADIUS + 0.35;
+const MUZZLE = 0.6; // from the middle of the ball to where coconuts appear
+const RELOAD = Math.round(0.3 * TPS);
+const OWN_SAFE = Math.round(0.3 * TPS); // your own coconut passes you by for this long, so a wall beside you isn't instant death
+const DEADLY = 5; // ticks at the start of a blast when it still hurts
+const REWIND = 10; // the most ticks a shot can reach back, to hit what the shooter saw
 const MAX_CREDIT = 6;
 const MAX_QUEUE = 12;
+
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/** How far p is from the nearest point of the line from a to b. */
+function offLine(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const k = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(p.x - a.x - dx * k, p.y - a.y - dy * k);
+}
 
 export class Game {
   constructor(ids, rng = Math.random) {
     this.rng = rng;
     this.tick = 0;
-    this.nextRocketId = 1;
-    this.rockets = [];
-    this.flying = []; // thrown rockets in the air: they block nothing and can't go off
-    this.fires = new Map(); // tile -> { ttl, kind, drop }
-    this.items = new Map(); // tile -> type
+    this.shots = []; // lasers fired this tick: { id, x, y, end, seen }
+    this.nextShellId = 1;
+    this.shells = []; // coconuts in flight
+    this.blasts = []; // { x, y, ttl }
+    this.past = []; // where everyone was in the last few ticks, newest first
+    this.items = []; // { x, y, type }
     this.events = [];
-    this.breach = 0;
-    this.gorilla = null;
     this.endTimer = -1;
     this.result = null; // { winner: id | null } once the round is decided
     this.solo = ids.length === 1;
-    this.gridChanged = true;
+    this.fresh = true; // the walls haven't been sent yet
 
-    const spots = SPAWNS.slice(0, ids.length);
-    for (let i = spots.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [spots[i], spots[j]] = [spots[j], spots[i]];
-    }
-
-    this.grid = new Uint8Array(W * H);
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const edge = x === 0 || y === 0 || x === W - 1 || y === H - 1;
-        if (edge || (x % 2 === 0 && y % 2 === 0)) this.grid[idx(x, y)] = WALL;
-        else if (spots.some(([a, b]) => Math.abs(a - x) + Math.abs(b - y) <= 1)) continue;
-        else if (rng() < CRATE_CHANCE) this.grid[idx(x, y)] = CRATE;
+    const shuffle = (list) => {
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
       }
-    }
-
-    this.players = new Map(ids.map((id, i) => [id, {
-      id, x: spots[i][0], y: spots[i][1], dir: 3, moving: false, alive: true,
-      speed: 0, rockets: 2, range: 2, kick: false, hop: 0, leap: 0,
-      stun: 0, stunnable: 0, darkUntil: 0, screechAt: 0, // the last three are ticks
-      queue: [], credit: 0, ack: 0,
-    }]));
+      return list;
+    };
+    const spots = shuffle(SPAWNS.slice(0, ids.length));
+    // As even a split as possible, so two players always get one of each.
+    const first = Math.floor(rng() * WEAPONS.length);
+    const weapons = shuffle(ids.map((_, i) => WEAPONS[(first + i) % WEAPONS.length]));
+    this.walls = [];
+    this.placeWalls();
+    this.players = new Map(ids.map((id, i) => {
+      const [x, y] = spots[i];
+      return [id, {
+        id, x, y, vx: 0, vy: 0, aim: Math.atan2(7 - x, 6 - y), alive: true,
+        weapon: weapons[i], speed: 0,
+        charge: 0, cool: 0, // in ticks, for the laser
+        loaded: 0, // the tick the bazooka can shoot again
+        queue: [], credit: 0, ack: 0, silent: 0,
+      }];
+    }));
+    for (let i = 0; i < START_ITEMS; i++) this.addItem();
   }
 
-  input(id, seq, dir, fire, toss = false, hop = false, face = 0) {
+  /** Scatter the walls. The gaps between them mean nobody can be shut in anywhere. */
+  placeWalls() {
+    const between = (a, b) => Math.hypot(
+      Math.max(0, Math.abs(a.x - b.x) - (a.w + b.w) / 2), Math.max(0, Math.abs(a.y - b.y) - (a.h + b.h) / 2));
+    const starts = SPAWNS.map(([x, y]) => ({ x, y, w: 1, h: 1 }));
+    const within = (low, high, size) => {
+      const from = low + GAP + size / 2, to = high - GAP - size / 2;
+      return Math.round((from + this.rng() * (to - from)) * 100) / 100;
+    };
+    for (let tries = 0; tries < 400 && this.walls.length < WALLS; tries++) {
+      const long = 1 + Math.floor(this.rng() * 3), upright = this.rng() < 0.5;
+      const w = upright ? 1 : long, h = upright ? long : 1;
+      const wall = { x: within(ARENA.left, ARENA.right, w), y: within(ARENA.top, ARENA.bottom, h), w, h };
+      if (this.walls.some((o) => between(wall, o) < GAP) || starts.some((o) => between(wall, o) < 0.5)) continue;
+      this.walls.push(wall);
+    }
+  }
+
+  /** Put an upgrade somewhere free that isn't right beside anyone. */
+  addItem() {
+    if (this.items.length >= MAX_ITEMS) return;
+    const within = (low, high) => Math.round((low + 0.6 + this.rng() * (high - low - 1.2)) * 100) / 100;
+    for (let tries = 0; tries < 60; tries++) {
+      const item = {
+        x: within(ARENA.left, ARENA.right), y: within(ARENA.top, ARENA.bottom),
+        type: 'speed',
+      };
+      if (this.walls.some((o) => Math.abs(item.x - o.x) < o.w / 2 + 0.6 && Math.abs(item.y - o.y) < o.h / 2 + 0.6)) continue;
+      if (this.items.some((o) => distance(o, item) < 1.2)) continue;
+      if ([...this.players.values()].some((p) => p.alive && distance(p, item) < 2.2)) continue;
+      this.items.push(item);
+      return;
+    }
+  }
+
+  /**
+   * (x, y) is the way they're pushing, at most 1 long. Aim 0 is down the board, then anticlockwise.
+   * `fire` is whether the trigger is held, and `seen` the tick they were being shown others at.
+   */
+  input(id, seq, x, y, aim, fire, seen = Infinity) {
     const p = this.players.get(id);
     if (!p) return;
-    p.queue.push({ seq, dir, fire, toss, hop, face });
+    const far = Math.max(1, Math.hypot(x, y));
+    p.queue.push({ seq, x: x / far, y: y / far, aim, fire, seen });
     if (p.queue.length > MAX_QUEUE) p.ack = p.queue.shift().seq;
   }
 
-  rocketAt(x, y) {
-    return this.rockets.find((r) => Math.round(r.x) === x && Math.round(r.y) === y);
-  }
-
-  solid = (x, y) => this.grid[idx(x, y)] !== EMPTY || !!this.rocketAt(x, y);
-
-  /** Advance one tick. While `active` is false, players only have inputs acknowledged. */
+  /** Advance one tick. While `active` is false, players can aim but not move or shoot. */
   step(active = true) {
     this.events = [];
+    if (active) this.tick++;
     for (const p of this.players.values()) this.stepPlayer(p, active);
     if (!active) return;
-    this.tick++;
-    for (const r of this.rockets) this.stepRocket(r);
-    this.stepFlying();
-    this.burnDown();
-    this.explode();
+    this.collide();
+    this.past.unshift(new Map([...this.players.values()].map((p) => [p.id, { x: p.x, y: p.y }])));
+    if (this.past.length > REWIND + 1) this.past.pop();
+    this.stepShots();
+    this.stepShells();
+    this.stepBlasts();
     if (this.result) return; // keep animating, but the outcome is settled
-
-    this.stepBreach();
-    this.stepGorilla();
-    for (const p of this.players.values()) {
-      if (p.alive && this.fires.has(idx(Math.round(p.x), Math.round(p.y)))) this.kill(p);
-    }
+    this.stepLava();
+    if (this.tick % ITEM_EVERY === 0 && this.tick < ROUND_TICKS) this.addItem();
     this.checkEnd();
   }
 
@@ -110,390 +139,127 @@ export class Game {
     // Each input is worth one tick of movement. Credit lets a laggy player
     // catch up after a gap without ever moving faster than real time overall.
     p.credit = Math.min(p.credit + 1, MAX_CREDIT);
+    p.silent = p.queue.length ? 0 : p.silent + 1;
+    if (p.silent > TPS / 2) p.charge = 0; // they've gone, so they aren't holding the trigger
     for (let n = 0; n < 3 && p.queue.length && p.credit >= 1; n++) {
-      const { seq, dir, fire, toss, hop, face } = p.queue.shift();
+      const { seq, x, y, aim, fire, seen } = p.queue.shift();
       p.credit--;
       p.ack = seq;
-      p.moving = false;
+      if (!p.alive) continue;
+      p.aim = aim;
       if (!active) continue;
-      advance(p, { d: dir, j: hop, f: face }, this.solid);
-      if (!p.alive) {
-        if (fire && !this.result) this.screech(p);
-        continue;
-      }
-      if (p.hop === HOP_TICKS + HOP_REST) {
-        this.events.push(['hop', p.x, p.y, p.id]);
-        this.noise(p.x, p.y, LOUD.hop);
-      }
-      if (p.moving) this.noise(p.x, p.y, LOUD.step);
-      if (p.moving && p.kick) this.tryKick(p, dir);
+      roll(p, { x, y }, this.walls);
       this.pickUp(p);
-      if (p.leap) continue; // may be over a crate, so nothing can be put down
-      if (this.grid[idx(Math.round(p.x), Math.round(p.y))] === WALL) this.kill(p); // came down on a boulder
-      if (p.stun || !p.alive) continue;
-      if (fire && !this.result) this.plant(p);
-      if (toss && !this.result) this.throwRocket(p);
-    }
-  }
-
-  plant(p) {
-    const x = Math.round(p.x), y = Math.round(p.y);
-    if (this.rocketAt(x, y) || this.fires.has(idx(x, y))) return;
-    const mine = (r) => r.owner === p.id;
-    if (this.rockets.filter(mine).length + this.flying.filter(mine).length >= p.rockets) return;
-    this.rockets.push({ id: this.nextRocketId++, x, y, dir: 0, fuse: FUSE, owner: p.id, range: p.range });
-    this.events.push(['plant', x, y]);
-    this.noise(x, y, LOUD.plant);
-  }
-
-  /** Throw the rocket under the player, or else the one just ahead of them. */
-  throwRocket(p) {
-    const x = Math.round(p.x), y = Math.round(p.y);
-    const r = this.rocketAt(x, y) ?? this.rocketAt(x + DX[p.dir], y + DY[p.dir]);
-    if (!r || !this.launch(r, p.dir, THROW)) return;
-    this.rockets = this.rockets.filter((q) => q !== r);
-    r.thrower = p.id;
-    r.spent = false; // once it has hit someone, it can't hit anyone else
-    this.flying.push(r);
-    this.events.push(['throw', r.x, r.y, p.id]);
-    this.noise(r.x, r.y, LOUD.throw);
-  }
-
-  /** Aim a rocket at the first free tile from `first` onwards, or else a nearer one. */
-  launch(r, dir, first) {
-    const x = Math.round(r.x), y = Math.round(r.y);
-    const at = (n) => [x + DX[dir] * n, y + DY[dir] * n];
-    const inside = ([a, b]) => a > 0 && b > 0 && a < W - 1 && b < H - 1;
-    let dist = first;
-    while (inside(at(dist)) && this.solid(...at(dist))) dist++;
-    if (!inside(at(dist))) {
-      dist = first - 1;
-      while (dist > 0 && (!inside(at(dist)) || this.solid(...at(dist)))) dist--;
-      if (!dist) return false;
-    }
-    Object.assign(r, { x, y, dir: 0, flight: { x, y, dir, dist, t: 0, ticks: 6 + dist * 2 } });
-    return true;
-  }
-
-  stepFlying() {
-    for (const r of [...this.flying]) {
-      const f = r.flight;
-      const k = ++f.t / f.ticks;
-      r.x = f.x + DX[f.dir] * f.dist * k;
-      r.y = f.y + DY[f.dir] * f.dist * k;
-      if (!r.spent && this.strike(r)) continue;
-      if (k < 1) continue;
-      // Something may have filled the spot meanwhile, so bounce on, or else back.
-      if (this.solid(r.x, r.y)) {
-        const back = ((f.dir + 1) % 4) + 1;
-        if (this.launch(r, f.dir, 1) || this.launch(r, back, 1)) continue;
-      } else {
-        delete r.flight;
-        this.rockets.push(r);
-        this.events.push(['land', r.x, r.y]);
-      }
-      this.flying = this.flying.filter((q) => q !== r);
-    }
-  }
-
-  /** Has a thrown rocket hit someone? If so, stun them, and bounce it back a tile. */
-  strike(r) {
-    const near = (o, reach) => Math.hypot(o.x - r.x, o.y - r.y) < reach;
-    const height = this.flightHeight(r);
-    const p = [...this.players.values()].find((q) => q.alive && q.id !== r.thrower && near(q, 0.6)
-      && Math.abs(height - hopHeight(q.hop) * HOP_RISE) < 0.9);
-    const beast = this.gorilla && near(this.gorilla, 0.8);
-    if (!p && !beast) return false;
-    r.spent = true;
-    if (p && this.tick >= p.stunnable) {
-      p.stun = STUN;
-      p.stunnable = this.tick + STUN_GRACE;
-    }
-    if (beast) this.gorilla.stun = Math.max(this.gorilla.stun, GORILLA_BONK);
-    this.events.push(['bonk', r.x, r.y, p?.id ?? 0]);
-    const { dir } = r.flight, back = ((dir + 1) % 4) + 1;
-    // Off a player it comes back a tile. Off the Gorilla it goes past, not back at the thrower.
-    const first = beast ? dir : back, second = beast ? back : dir;
-    return this.launch(r, first, 1) || this.launch(r, second, 1);
-  }
-
-  flightHeight({ flight: { t, ticks, dist } }) {
-    const k = t / ticks;
-    return (3 + dist * 0.4) * k * (1 - k);
-  }
-
-  /** A ghost puts out the lights of everyone close by. The Gorilla hears it too. */
-  screech(p) {
-    if (this.tick < p.screechAt) return;
-    p.screechAt = this.tick + SCREECH_REST;
-    this.events.push(['screech', p.x, p.y, p.id]);
-    this.noise(p.x, p.y, LOUD.screech);
-    for (const q of this.players.values()) {
-      if (q.alive && Math.hypot(q.x - p.x, q.y - p.y) <= SCREECH_RANGE) q.darkUntil = this.tick + DARK;
-    }
-  }
-
-  // ---------- the Gorilla ----------
-
-  /** It heads for the loudest thing it has heard lately, not for whoever made the noise. */
-  noise(x, y, loud) {
-    const a = this.gorilla;
-    if (!a) return;
-    const seems = loud / (1 + Math.hypot(x - a.x, y - a.y) / 6);
-    if (seems < TOO_QUIET || seems < a.heard) return;
-    a.heard = seems;
-    a.goal = [Math.round(x), Math.round(y)];
-  }
-
-  releaseGorilla() {
-    const alive = [...this.players.values()].filter((p) => p.alive);
-    let best = null, most = -1;
-    for (let y = 1; y < H - 1; y++) {
-      for (let x = 1; x < W - 1; x++) {
-        if (this.solid(x, y)) continue;
-        const far = Math.min(...alive.map((p) => Math.hypot(p.x - x, p.y - y)));
-        if (far > most) { most = far; best = [x, y]; }
-      }
-    }
-    if (!best) return;
-    this.gorilla = { x: best[0], y: best[1], dir: 3, next: null, goal: null, heard: 0, stun: TPS, smash: 0 };
-    this.events.push(['gorilla', ...best]);
-  }
-
-  stepGorilla() {
-    if (this.tick === GORILLA_AT) this.releaseGorilla();
-    const a = this.gorilla;
-    if (!a) return;
-    const x = Math.round(a.x), y = Math.round(a.y);
-    if (this.grid[idx(x, y)] === WALL) { // a boulder landed on it
-      this.gorilla = null;
-      this.events.push(['squash', x, y]);
-      return;
-    }
-    if (this.fires.has(idx(x, y)) && a.stun <= GORILLA_BONK) {
-      a.stun = GORILLA_STUN;
-      this.events.push(['roar', a.x, a.y]);
-    }
-    if (a.stun) {
-      a.stun--;
-      return;
-    }
-    a.heard *= 0.985; // memories fade, so quieter things get its attention again
-
-    const prey = this.gorillaSees(x, y);
-    if (prey) {
-      a.goal = [Math.round(prey.x), Math.round(prey.y)];
-      a.heard = LOUD.boom;
-    }
-    if (!a.next) this.gorillaTurn(a);
-    if (a.next) {
-      const [nx, ny] = a.next, speed = prey ? GORILLA_CHASE : GORILLA_WALK;
-      const left = Math.abs(nx - a.x) + Math.abs(ny - a.y);
-      if (left > speed) {
-        a.x += Math.sign(nx - a.x) * speed;
-        a.y += Math.sign(ny - a.y) * speed;
-      } else {
-        [a.x, a.y] = a.next;
-        a.next = null;
-        this.events.push(['stomp', a.x, a.y]);
-      }
-    }
-    for (const p of this.players.values()) {
-      if (!p.alive || Math.hypot(p.x - a.x, p.y - a.y) >= 0.6) continue;
-      if (!p.leap) this.kill(p);
-      else if (!a.stun) {
-        a.stun = GORILLA_LOST;
-        this.events.push(['dodge', p.x, p.y, p.id]);
+      if (this.result) continue;
+      if (p.weapon === 'bazooka') {
+        if (fire) this.shoot(p);
+      } else if (trigger(p, fire)) {
+        const end = beamEnd(p.x, p.y, aim, this.walls);
+        this.shots.push({ id: p.id, x: p.x, y: p.y, end, seen });
+        this.events.push(['fire', p.x, p.y, p.id, end.x, end.y]);
       }
     }
   }
 
-  /** The nearest player in a clear straight line from the Gorilla. */
-  gorillaSees(x, y) {
-    let prey = null, nearest = GORILLA_SIGHT + 1;
-    for (const p of this.players.values()) {
-      const px = Math.round(p.x), py = Math.round(p.y);
-      const far = Math.abs(px - x) + Math.abs(py - y);
-      if (!p.alive || p.leap || far >= nearest || (px !== x && py !== y)) continue;
-      const sx = Math.sign(px - x), sy = Math.sign(py - y);
-      let clear = true;
-      for (let n = 1; n < far; n++) if (this.solid(x + sx * n, y + sy * n)) clear = false;
-      if (clear) { prey = p; nearest = far; }
+  collide() {
+    const all = [...this.players.values()].filter((p) => p.alive);
+    for (let pass = 0; pass < 2; pass++) { // twice, as being kept out of a wall can push balls together
+      all.forEach((a, i) => {
+        for (const b of all.slice(i + 1)) {
+          if (bump(a, b) > 1.5) this.events.push(['bump', (a.x + b.x) / 2, (a.y + b.y) / 2]);
+        }
+      });
+      for (const p of all) settle(p, this.walls);
     }
-    return prey;
   }
 
-  /** At the middle of a tile: pick the next one, and break any crate that's in it. */
-  gorillaTurn(a) {
-    if (a.goal && a.goal[0] === a.x && a.goal[1] === a.y) {
-      a.goal = null;
-      a.heard = 0;
-    }
-    if (!a.goal) { // nothing to follow, so wander
-      const x = 1 + Math.floor(this.rng() * (W - 2)), y = 1 + Math.floor(this.rng() * (H - 2));
-      if (this.grid[idx(x, y)] === EMPTY) a.goal = [x, y];
-      return;
-    }
-    const next = this.gorillaRoute(a);
-    if (!next) {
-      a.goal = null;
-      a.heard = 0;
-      return;
-    }
-    const [x, y] = next, i = idx(x, y);
-    a.dir = [1, 2, 3, 4].find((d) => DX[d] === x - a.x && DY[d] === y - a.y);
-    if (this.grid[i] === CRATE) {
-      if (++a.smash < GORILLA_SMASH) return;
-      this.grid[i] = EMPTY;
-      this.gridChanged = true;
-      this.events.push(['smash', x, y], ['crate', x, y]);
-      if (this.rng() < ITEM_CHANCE) this.items.set(i, ITEM_BAG[Math.floor(this.rng() * ITEM_BAG.length)]);
-    }
-    a.smash = 0;
-    if (!this.rocketAt(x, y)) a.next = next; // a bomb in the way holds it up
-  }
-
-  /** First step of the cheapest way to its goal. Crates and bombs count as detours. */
-  gorillaRoute(a) {
-    const from = idx(a.x, a.y), to = idx(...a.goal);
-    const cost = new Map([[from, 0]]), came = new Map(), open = [from];
-    while (open.length) {
-      open.sort((p, q) => cost.get(q) - cost.get(p));
-      const i = open.pop();
-      if (i === to) break;
-      for (let d = 1; d <= 4; d++) {
-        const x = (i % W) + DX[d], y = Math.floor(i / W) + DY[d], j = idx(x, y);
-        if (this.grid[j] === WALL) continue;
-        const c = cost.get(i) + (this.grid[j] === CRATE ? 4 : 1) + (this.rocketAt(x, y) ? 8 : 0);
-        if (c >= (cost.get(j) ?? Infinity)) continue;
-        cost.set(j, c);
-        came.set(j, i);
-        if (!open.includes(j)) open.push(j);
+  /** Lasers go through monkeys, but not walls. All shots in a tick count, so two can hit each other. */
+  stepShots() {
+    const hit = new Set();
+    for (const shot of this.shots) {
+      for (const p of this.players.values()) {
+        if (p.alive && p.id !== shot.id && offLine(this.whereWas(p.id, shot.seen), shot, shot.end) < RADIUS + BEAM_RADIUS) hit.add(p);
       }
     }
-    if (!came.has(to)) return null;
-    let i = to;
-    while (came.get(i) !== from) i = came.get(i);
-    return [i % W, Math.floor(i / W)];
+    this.shots = [];
+    for (const p of hit) this.kill(p);
   }
 
-  tryKick(p, dir) {
-    const x = Math.round(p.x), y = Math.round(p.y);
-    if ((p.x - x) * DX[dir] + (p.y - y) * DY[dir] < 0) return; // not touching yet
-    if (DX[dir] ? p.y !== y : p.x !== x) return;
-    const r = this.rocketAt(x + DX[dir], y + DY[dir]);
-    if (!r || r.dir || this.slideBlocked(r, dir)) return;
-    r.dir = dir;
-    this.events.push(['kick', r.x, r.y]);
+  /** Others are drawn a little late, so hits are judged by where the shooter saw them. */
+  whereWas(id, tick) {
+    const ago = Math.max(0, Math.min(this.past.length - 1, this.tick - tick)), k = ago % 1;
+    const a = this.past[Math.floor(ago)].get(id), b = this.past[Math.ceil(ago)].get(id);
+    return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
   }
 
-  slideBlocked(r, dir) {
-    const x = Math.round(r.x) + DX[dir], y = Math.round(r.y) + DY[dir];
-    if (this.solid(x, y)) return true;
-    for (const p of this.players.values()) {
-      if (p.alive && Math.round(p.x) === x && Math.round(p.y) === y) return true;
+  shoot(p) {
+    if (this.tick < p.loaded || this.shells.filter((s) => s.owner === p.id).length >= MAX_SHELLS) return;
+    p.loaded = this.tick + RELOAD;
+    const s = {
+      id: this.nextShellId++, owner: p.id, age: 0, bounced: 0,
+      x: p.x, y: p.y, vx: Math.sin(p.aim) * SHELL_SPEED, vy: Math.cos(p.aim) * SHELL_SPEED,
+    };
+    this.events.push(['shoot', p.x + Math.sin(p.aim) * MUZZLE, p.y + Math.cos(p.aim) * MUZZLE, p.id]);
+    s.spent = fly(s, MUZZLE / SHELL_SPEED, this.walls) === 'burst'; // fired right into a corner
+    this.shells.push(s);
+  }
+
+  stepShells() {
+    const hits = [];
+    for (const s of this.shells) {
+      s.age++;
+      const did = s.spent ? 'burst' : fly(s, 1 / TPS, this.walls);
+      if (did === 'bounce') this.events.push(['bounce', s.x, s.y]);
+      if (did === 'burst') hits.push(s);
     }
-    return false;
+    for (const s of this.shells) {
+      const struck = [...this.players.values()].some((p) => p.alive
+        && (p.id !== s.owner || (s.bounced && s.age > OWN_SAFE)) // your own can only hit you on its way back
+        && distance(p, s) < RADIUS + SHELL_RADIUS);
+      // Two meeting in the air count as an impact too.
+      const met = this.shells.some((q) => q !== s && distance(q, s) < SHELL_RADIUS * 2);
+      if (struck || met) hits.push(s);
+    }
+    const gone = new Set();
+    while (hits.length) {
+      const s = hits.pop();
+      if (gone.has(s)) continue;
+      gone.add(s);
+      this.blasts.push({ x: s.x, y: s.y, ttl: BLAST_TICKS });
+      this.events.push(['boom', s.x, s.y]);
+      for (const q of this.shells) if (distance(q, s) < BLAST_RADIUS) hits.push(q); // sets those off as well
+      this.items = this.items.filter((o) => distance(o, s) >= BLAST_RADIUS);
+    }
+    this.shells = this.shells.filter((s) => !gone.has(s));
   }
 
-  stepRocket(r) {
-    r.fuse--;
-    if (!r.dir) return;
-    const axis = DX[r.dir] ? 'x' : 'y';
-    const s = DX[r.dir] || DY[r.dir];
-    const cell = Math.round(r[axis]);
-    const past = (r[axis] - cell) * s;
-    if (this.slideBlocked(r, r.dir) && past + SLIDE >= 0) {
-      r[axis] = cell;
-      r.dir = 0;
-    } else {
-      r[axis] += s * SLIDE;
+  stepBlasts() {
+    for (const b of this.blasts) {
+      const hurts = b.ttl > BLAST_TICKS - DEADLY;
+      b.ttl--;
+      if (!hurts || this.result) continue;
+      for (const p of this.players.values()) if (p.alive && distance(p, b) < BLAST_RADIUS) this.kill(p);
     }
+    this.blasts = this.blasts.filter((b) => b.ttl > 0);
+  }
+
+  stepLava() {
+    if (this.tick === ROUND_TICKS) this.events.push(['volcano', 7, 6]);
+    const deep = lavaAt(this.tick);
+    if (!deep) return;
+    const under = ({ x, y }) => x < ARENA.left + deep || x > ARENA.right - deep
+      || y < ARENA.top + deep || y > ARENA.bottom - deep;
+    this.items = this.items.filter((o) => !under(o));
+    for (const p of this.players.values()) if (p.alive && under(p)) this.kill(p);
   }
 
   pickUp(p) {
-    const i = idx(Math.round(p.x), Math.round(p.y));
-    const type = this.items.get(i);
-    if (!type) return;
-    this.items.delete(i);
-    if (type === 'rocket') p.rockets = Math.min(p.rockets + 1, MAX_ROCKETS);
-    if (type === 'range') p.range = Math.min(p.range + 1, MAX_RANGE);
-    if (type === 'speed') p.speed = Math.min(p.speed + 1, MAX_SPEED);
-    if (type === 'kick') p.kick = true;
-    this.events.push(['pickup', Math.round(p.x), Math.round(p.y)]);
-  }
-
-  burnDown() {
-    for (const [i, f] of this.fires) {
-      if (--f.ttl > 0) continue;
-      this.fires.delete(i);
-      if (f.drop && this.grid[i] === EMPTY) this.items.set(i, f.drop);
-    }
-  }
-
-  // kind: 0 centre, 1 horizontal arm, 2 vertical arm
-  ignite(i, kind) {
-    const f = this.fires.get(i);
-    if (!f) this.fires.set(i, { ttl: FIRE_TICKS, kind, drop: null });
-    else {
-      f.ttl = FIRE_TICKS;
-      if (f.kind !== kind) f.kind = 0;
-    }
-  }
-
-  explode() {
-    const queue = this.rockets.filter(
-      (r) => r.fuse <= 0 || this.fires.has(idx(Math.round(r.x), Math.round(r.y))));
-    if (!queue.length) return;
-    // Crates and items are removed only after every blast in the chain has been
-    // traced, so the result doesn't depend on which rocket went first.
-    const crates = new Set(), items = new Set(), gone = new Set();
-    while (queue.length) {
-      const r = queue.pop();
-      if (gone.has(r)) continue;
-      gone.add(r);
-      const cx = Math.round(r.x), cy = Math.round(r.y);
-      this.ignite(idx(cx, cy), 0);
-      this.events.push(['boom', cx, cy]);
-      this.noise(cx, cy, LOUD.boom);
-      for (let d = 1; d <= 4; d++) {
-        for (let n = 1; n <= r.range; n++) {
-          const x = cx + DX[d] * n, y = cy + DY[d] * n, i = idx(x, y);
-          if (this.grid[i] === WALL) break;
-          this.ignite(i, DX[d] ? 1 : 2);
-          if (this.grid[i] === CRATE) { crates.add(i); break; }
-          if (this.items.has(i)) { items.add(i); break; }
-          const other = this.rocketAt(x, y);
-          if (other) { queue.push(other); break; }
-        }
-      }
-    }
-    this.rockets = this.rockets.filter((r) => !gone.has(r));
-    for (const i of items) this.items.delete(i);
-    for (const i of crates) {
-      this.grid[i] = EMPTY;
-      this.gridChanged = true;
-      this.events.push(['crate', i % W, Math.floor(i / W)]);
-      if (this.rng() < ITEM_CHANCE) {
-        this.fires.get(i).drop = ITEM_BAG[Math.floor(this.rng() * ITEM_BAG.length)];
-      }
-    }
-  }
-
-  stepBreach() {
-    const t = this.tick - ROUND_TICKS;
-    if (t < 0 || t % BREACH_EVERY || this.breach >= SPIRAL.length) return;
-    const [x, y] = SPIRAL[this.breach++];
-    const i = idx(x, y);
-    this.grid[i] = WALL;
-    this.gridChanged = true;
-    this.items.delete(i);
-    this.fires.delete(i);
-    this.rockets = this.rockets.filter((r) => Math.round(r.x) !== x || Math.round(r.y) !== y);
-    this.events.push(['slam', x, y]);
-    for (const p of this.players.values()) {
-      if (p.alive && Math.round(p.x) === x && Math.round(p.y) === y) this.kill(p);
-    }
+    this.items = this.items.filter((item) => {
+      if (distance(item, p) > ITEM_REACH) return true;
+      p.speed = Math.min(p.speed + 1, MAX_SPEED);
+      this.events.push(['pickup', item.x, item.y]);
+      return false;
+    });
   }
 
   kill(p) {
@@ -512,22 +278,17 @@ export class Game {
   }
 
   snapshot(full = false) {
-    const r2 = (n) => Math.round(n * 1000) / 1000;
+    const r3 = (n) => Math.round(n * 1000) / 1000;
     const s = {
       k: this.tick,
       p: [...this.players.values()].map((p) => [
-        p.id, p.x, p.y, p.dir, p.moving ? 1 : 0, p.alive ? 1 : 0,
-        p.speed, p.rockets, p.range, p.kick ? 1 : 0, p.ack, p.hop,
-        p.stun, Math.max(0, p.darkUntil - this.tick), Math.max(0, p.screechAt - this.tick), p.leap]),
-      go: this.gorilla && [r2(this.gorilla.x), r2(this.gorilla.y), this.gorilla.dir, this.gorilla.stun, this.gorilla.smash ? 1 : 0],
-      r: this.rockets.map((r) => [r.id, r2(r.x), r2(r.y), r.fuse, r.owner]),
-      air: this.flying.map((r) => [r.id, r2(r.x), r2(r.y), r.fuse, r.owner, r2(this.flightHeight(r))]),
-      f: [...this.fires].map(([i, f]) => [i, f.ttl, f.kind]),
-      i: [...this.items],
-      br: this.breach,
-      e: this.events,
+        p.id, p.x, p.y, p.vx, p.vy, r3(p.aim), p.alive ? 1 : 0, p.speed, WEAPONS.indexOf(p.weapon), p.charge, p.cool, p.ack]),
+      c: this.shells.map((s) => [s.id, r3(s.x), r3(s.y), r3(s.vx), r3(s.vy), s.bounced, s.age, s.owner]),
+      b: this.blasts.map((b) => [r3(b.x), r3(b.y), b.ttl]),
+      i: this.items.map((o) => [o.x, o.y, o.type]),
+      e: this.events.map(([type, ...numbers]) => [type, ...numbers.map(r3)]),
     };
-    if (full || this.gridChanged) s.g = this.grid.join('');
+    if (full || this.fresh) s.w = this.walls;
     return s;
   }
 }

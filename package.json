@@ -1,7 +1,7 @@
 {
   "name": "bombrillion",
   "version": "1.0.0",
-  "description": "Online versus arena game: drop coconut bombs, blast crates, be the last evil monkey standing.",
+  "description": "Online versus arena game: monkeys with lasers and coconut bazookas, last one standing wins.",
   "private": true,
   "type": "module",
   "scripts": {

@@ -1,5 +1,6 @@
 import {
-  W, H, TPS, WALL, CRATE, FIRE_TICKS, ROUND_TICKS, COLORS, SPIRAL, DX, DY, idx, advance, hopHeight, leapTarget, HOP_RISE,
+  W, H, TPS, ROUND_TICKS, COLORS, NEON, ARENA, WEAPONS, CHARGE_TICKS, COOL_TICKS, BLAST_TICKS, BLAST_RADIUS,
+  SHELL_SPEED, SHELL_RADIUS, MAX_SHELLS, lavaAt, stones, roll, settle, bump, trigger, beamEnd, fly,
 } from './shared.js';
 import { sprites, drawGuy, T, PX } from './sprites.js';
 import * as sound from './sound.js';
@@ -26,7 +27,8 @@ function connect(hello) {
   socket.onmessage = (e) => {
     if (ws !== socket) return;
     const m = JSON.parse(e.data);
-    if (m.t === 's') onSnapshot(m);
+    if (m.t === 'build') checkBuild(m.build, hello);
+    else if (m.t === 's') onSnapshot(m);
     else if (m.t === 'room') onRoom(m);
     else if (m.t === 'joined') onJoined(m);
     else if (m.t === 'err') {
@@ -42,6 +44,15 @@ function connect(hello) {
     $('offline').hidden = false;
     setTimeout(() => { if (ws === socket) connect(joinMessage(roomCode)); }, 1000);
   };
+}
+
+/** If the game was updated while this page was open, load the new one and carry on. */
+function checkBuild(build, hello) {
+  const tried = sessionStorage.getItem('reloaded-for') === build; // never go round in circles
+  if (build === document.documentElement.dataset.build || tried) return;
+  sessionStorage.setItem('reloaded-for', build);
+  sessionStorage.setItem('resume', JSON.stringify(hello));
+  location.reload();
 }
 
 const myName = () => $('name').value.trim();
@@ -77,6 +88,7 @@ function goHome(message = '') {
   $('error').textContent = message;
   history.replaceState(null, '', '/');
   show('home');
+  sound.whine(new Map());
 }
 
 function show(id) {
@@ -103,10 +115,6 @@ $('joinForm').onsubmit = (e) => {
 };
 $('start').onclick = () => tell({ t: 'start' });
 $('targets').onclick = (e) => { if (e.target.dataset.n) tell({ t: 'target', n: Number(e.target.dataset.n) }); };
-$('views').onclick = (e) => {
-  const { first } = e.target.dataset;
-  if (first !== undefined) tell({ t: 'view', first: first === '1' });
-};
 $('copy').onclick = async () => {
   const { link } = $('copy').dataset;
   try {
@@ -139,7 +147,6 @@ function playerRow(p) {
 function onRoom(m) {
   const before = room?.state;
   room = m;
-  showView();
   if (m.state === 'lobby') {
     resetRound();
     const isHost = m.host === myId;
@@ -156,21 +163,17 @@ function onRoom(m) {
       b.disabled = !isHost;
       b.setAttribute('aria-pressed', String(Number(b.dataset.n) === m.target));
     }
-    for (const b of $('views').querySelectorAll('button')) {
-      b.disabled = !isHost;
-      b.setAttribute('aria-pressed', String((b.dataset.first === '1') === !!m.first));
-    }
-    if (document.pointerLockElement) document.exitPointerLock();
     $('start').hidden = !isHost;
     $('start').textContent = m.players.length > 1 ? 'Start' : 'Practice alone';
     $('waiting').hidden = isHost;
     show('lobby');
+    sound.whine(new Map());
     return;
   }
   show('play');
   if (m.state === 'count' && before !== 'count') {
     resetRound();
-    document.activeElement?.blur(); // so Space drops a bomb, not a button press
+    document.activeElement?.blur(); // so Space fires, and doesn't press a button
   }
   if (m.state === 'play' && before === 'count') sound.play('go');
   if (['over', 'champion'].includes(m.state) && before === 'play' && m.winner) sound.play('win');
@@ -192,65 +195,18 @@ function drawScores() {
 
 // ---------- input ----------
 
+const UP = [0, -1], RIGHT = [1, 0], DOWN = [0, 1], LEFT = [-1, 0];
 const KEYS = {
-  ArrowUp: 1, KeyW: 1, ArrowRight: 2, KeyD: 2, ArrowDown: 3, KeyS: 3, ArrowLeft: 4, KeyA: 4,
+  ArrowUp: UP, KeyW: UP, ArrowRight: RIGHT, KeyD: RIGHT, ArrowDown: DOWN, KeyS: DOWN, ArrowLeft: LEFT, KeyA: LEFT,
 };
 let held = []; // most recent direction last, so it wins
 let tapped = null; // a press shorter than one tick still counts
-let wantRocket = false;
-let wantThrow = false;
-let wantHop = false;
-let padFire = false;
-let padThrow = false;
-let padHop = false;
-
-// First person: which way we look, in radians clockwise from the top of the board.
-let yaw = 0;
-let yawGoal = 0; // yaw glides towards this, so key turns are smooth
-let pitch = -0.1;
-let heading = 1; // the direction nearest to yaw
-let yawChosen = false; // each round starts facing an open path
-const QUARTER = Math.PI / 2;
-
-const firstPerson = () => !!(room?.first && board3d && me);
-
-/** Keys and pads give a direction on the board, or in first person relative to our view. */
-const steer = (d) => (d && firstPerson() ? ((heading - 1 + d - 1) % 4) + 1 : d);
-
-function turn(ms) {
-  yaw += (yawGoal - yaw) * Math.min(1, ms / 60);
-  // Only change heading well past the halfway point, or it would flicker there.
-  const off = yaw / QUARTER - (heading - 1);
-  if (Math.abs(off - 4 * Math.round(off / 4)) > 0.58) heading = ((((Math.round(yaw / QUARTER) % 4) + 4) % 4) + 1);
-}
-
-function chooseYaw() {
-  const x = Math.round(me.x), y = Math.round(me.y);
-  heading = [1, 2, 3, 4].find((d) => !grid[idx(x + DX[d], y + DY[d])]) ?? 1;
-  yaw = yawGoal = (heading - 1) * QUARTER;
-  pitch = -0.1;
-  yawChosen = true;
-}
-
-$('stage').onclick = () => {
-  if (firstPerson() && !document.pointerLockElement) $('stage').requestPointerLock()?.catch?.(() => {});
-};
-$('stage').oncontextmenu = (e) => e.preventDefault();
-addEventListener('mousemove', (e) => {
-  if (!document.pointerLockElement || !firstPerson()) return;
-  yawGoal += e.movementX * 0.0028;
-  yaw += e.movementX * 0.0028; // straight away, as gliding would feel slow
-  pitch = Math.max(-0.8, Math.min(0.6, pitch - e.movementY * 0.0024));
-});
-addEventListener('mousedown', (e) => {
-  // In first person, the first click only captures the mouse.
-  if (firstPerson() ? !document.pointerLockElement : !$('stage').contains(e.target)) return;
-  usingPad = false;
-  if (e.button === 0) wantRocket = true;
-  if (e.button === 2) wantThrow = true;
-});
+let clicked = false; // and so does a click
+const triggers = { mouse: false, key: false, pad: false }; // held down right now: charges the laser, or keeps shooting
 let usingPad = false; // decides which buttons the hints name
-let throws = 0; // the hint on the board goes away once a player has the idea
+let pointer = null; // where the mouse is on the page, once it has been used
+let stickAims = false; // has the right stick been used?
+let aim = 0; // 0 is down the board, then anticlockwise
 
 addEventListener('keydown', (e) => {
   sound.unlock();
@@ -259,52 +215,70 @@ addEventListener('keydown', (e) => {
   if (KEYS[e.code]) {
     e.preventDefault();
     if (e.repeat) return;
-    if (firstPerson() && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
-      yawGoal = (Math.round(yawGoal / QUARTER) + (e.code === 'ArrowLeft' ? -1 : 1)) * QUARTER;
-      return;
-    }
     held.push(e.code);
     tapped = e.code;
-  } else if (e.code === 'Enter') {
+  } else if (e.code === 'Space' || e.code === 'Enter') {
     e.preventDefault();
-    if (!e.repeat) wantRocket = true;
-  } else if (e.code === 'KeyE') {
-    e.preventDefault();
-    if (!e.repeat) wantThrow = true;
-  } else if (e.code === 'Space') {
-    e.preventDefault();
-    if (!e.repeat) wantHop = true;
+    if (!e.repeat) clicked = triggers.key = true;
   }
 });
-addEventListener('keyup', (e) => { held = held.filter((k) => k !== e.code); });
-addEventListener('blur', () => { held = []; });
+addEventListener('keyup', (e) => {
+  held = held.filter((k) => k !== e.code);
+  if (e.code === 'Space' || e.code === 'Enter') triggers.key = false;
+});
+addEventListener('mousemove', (e) => {
+  pointer = { x: e.clientX, y: e.clientY };
+  if (e.movementX || e.movementY) usingPad = false;
+});
+$('stage').addEventListener('mousedown', (e) => {
+  pointer = { x: e.clientX, y: e.clientY };
+  usingPad = false;
+  if (e.button === 0) clicked = triggers.mouse = true;
+});
+addEventListener('mouseup', () => { triggers.mouse = false; });
+addEventListener('blur', () => {
+  held = [];
+  triggers.mouse = triggers.key = false;
+});
 addEventListener('pointerdown', () => sound.unlock());
 
 function readPad() {
+  triggers.pad = false;
   for (const pad of navigator.getGamepads?.() ?? []) {
     if (!pad) continue;
-    const [x = 0, y = 0] = pad.axes;
+    const [x = 0, y = 0, lookX = 0, lookY = 0] = pad.axes;
     const down = (n) => pad.buttons[n]?.pressed;
-    const fire = !!(down(0) || down(1));
-    if (fire && !padFire) wantRocket = true;
-    padFire = fire;
-    const toss = !!down(2), hop = !!down(3);
-    if (hop && !padHop) wantHop = true;
-    padHop = hop;
-    if (Math.abs(pad.axes[2] ?? 0) > 0.2) yawGoal += pad.axes[2] * 0.1;
-    if (toss && !padThrow) wantThrow = true;
-    padThrow = toss;
-    if (fire || toss || hop || [12, 13, 14, 15].some(down) || Math.max(Math.abs(x), Math.abs(y)) > 0.5) usingPad = true;
-    if (down(12)) return 1;
-    if (down(15)) return 2;
-    if (down(13)) return 3;
-    if (down(14)) return 4;
-    if (Math.max(Math.abs(x), Math.abs(y)) > 0.5) {
-      return Math.abs(x) > Math.abs(y) ? (x > 0 ? 2 : 4) : (y > 0 ? 3 : 1);
+    triggers.pad = !!(down(0) || down(1) || down(5) || down(7));
+    if (Math.hypot(lookX, lookY) > 0.4) {
+      usingPad = stickAims = true;
+      aim = Math.atan2(lookX, lookY);
     }
-    return 0;
+    const arrows = [12, 13, 14, 15].some(down);
+    if (triggers.pad || arrows || Math.max(Math.abs(x), Math.abs(y)) > 0.5) usingPad = true;
+    if (arrows) return [!!down(15) - !!down(14), !!down(13) - !!down(12)];
+    return Math.hypot(x, y) > 0.2 ? [x, y] : [0, 0]; // a gentle push rolls gently
   }
-  return 0;
+  return [0, 0];
+}
+
+/** Which way the player is pushing. Of two opposite keys, the newer one wins. */
+function pushing(pad) {
+  const keys = held.length ? held : tapped ? [tapped] : [];
+  if (!keys.length) return pad;
+  const dirs = keys.map((k) => KEYS[k]);
+  return [dirs.findLast((d) => d[0])?.[0] ?? 0, dirs.findLast((d) => d[1])?.[1] ?? 0];
+}
+
+/** Aim at the mouse. Without a mouse or a right stick, aim the way we're pushing. */
+function takeAim(pushX = 0, pushY = 0) {
+  if (usingPad || !pointer) {
+    if ((pushX || pushY) && !(usingPad && stickAims)) aim = Math.atan2(pushX, pushY);
+    return;
+  }
+  const box = $('board').getBoundingClientRect();
+  const u = (pointer.x - box.left) / box.width, v = (pointer.y - box.top) / box.height;
+  const [x, y] = board3d && want3d ? board3d.pick(u, v) : [u * W - 0.5, v * H - 0.5];
+  if (Math.hypot(x - me.x, y - me.y) > 0.2) aim = Math.atan2(x - me.x, y - me.y);
 }
 
 // ---------- game state ----------
@@ -313,44 +287,60 @@ let latest = null; // newest snapshot
 let snaps = []; // recent snapshots, for smooth drawing of everyone else
 let clockOffset = null; // local time minus server time
 let frameNo = 0;
-let grid = null;
+let walls = null;
 let me = null; // predicted position of this player
 let mePrev = null;
+let slip = { x: 0, y: 0 }; // how far off we're drawing ourselves, to hide the server's corrections
+let others = []; // where we reckon everyone else is, to bump into them straight away
+const shotAt = new Map(); // player -> when they last shot, for the recoil
 let pending = []; // inputs the server hasn't confirmed yet
 let seq = 0;
 let particles = [];
+let beams = []; // lasers just fired: { x, y, end, color, at }
+let lastFlash = 0;
 let shake = 0;
 let lastCount = 0;
-let notice = { text: '', until: 0 }; // a short message across the middle
 
 function resetRound() {
   latest = null;
   snaps = [];
   clockOffset = null;
-  grid = null;
+  walls = null;
   me = mePrev = null;
+  slip = { x: 0, y: 0 };
+  others = [];
+  shotAt.clear();
   pending = [];
   particles = [];
+  beams = [];
+  clicked = false;
   shake = 0;
   lastCount = 0;
-  notice = { text: '', until: 0 };
-  wantRocket = wantThrow = wantHop = false;
-  yawChosen = false;
   sound.setHurry(false);
 }
 
-const solid = (x, y) => grid[idx(x, y)] !== 0
-  || latest.r.some((r) => Math.round(r[1]) === x && Math.round(r[2]) === y);
+/** Move ourselves one tick on, just as the server will. True if our laser goes off. */
+function predict(push, fire) {
+  roll(me, push, walls);
+  const fired = latest.st === 'play' && me.weapon === 'laser' && trigger(me, fire) && { x: me.x, y: me.y };
+  for (const o of others) {
+    o.x += o.vx / TPS;
+    o.y += o.vy / TPS;
+    settle(o, walls);
+    bump(me, o);
+  }
+  settle(me, walls);
+  return fired;
+}
 
-const canMove = () => latest && latest.st !== 'count' && me; // ghosts move too
+const canMove = () => latest && latest.st !== 'count' && me?.alive;
 
 function onSnapshot(m) {
-  if (m.g) grid = Array.from(m.g, Number);
-  if (!grid) return;
+  if (m.w) walls = m.w;
+  if (!walls) return;
   const wasAlive = latest ? [...latest.p.values()].filter((p) => p.alive).length : -1;
-  m.p = new Map(m.p.map(([id, x, y, dir, moving, alive, speed, rockets, range, kick, ack, hop = 0, stun = 0, dark = 0, rest = 0, leap = 0]) =>
-    [id, { id, x, y, dir, moving, alive, speed, rockets, range, kick, ack, hop, stun, dark, rest, leap }]));
-  m.air ??= []; // a server started before throwing existed doesn't send it
+  m.p = new Map(m.p.map(([id, x, y, vx, vy, way, alive, speed, weapon, charge, cool, ack]) =>
+    [id, { id, x, y, vx, vy, aim: way, alive, speed, weapon: WEAPONS[weapon], charge, cool, ack }]));
   latest = m;
 
   // Snapshots leave the server at a fixed rate. The earliest arrivals show the
@@ -369,21 +359,23 @@ function onSnapshot(m) {
   const mine = m.p.get(myId);
   if (mine) {
     seq = Math.max(seq, mine.ack); // after a page reload, carry on from the old count
-    pending =pending.filter((i) => i.s > mine.ack);
+    pending = pending.filter((i) => i.s > mine.ack);
     const old = me;
     me = { ...mine };
-    if (canMove()) for (const i of pending) advance(me, i, solid);
-    if (old) {
-      me.dir = old.dir;
-      me.moving = old.moving;
-      if (Math.hypot(old.x - me.x, old.y - me.y) > 1) mePrev = { x: me.x, y: me.y, hop: me.hop };
+    others = [...m.p.values()].filter((p) => p.alive && p.id !== myId).map((p) => ({ ...p }));
+    if (canMove()) for (const i of pending) predict(i.push, i.fire);
+    if (!old) {
+      mePrev = { x: me.x, y: me.y };
+      aim = mine.aim;
+    } else {
+      // If the server put us somewhere else, glide there instead of jumping.
+      const dx = old.x - me.x, dy = old.y - me.y;
+      mePrev = { x: mePrev.x - dx, y: mePrev.y - dy };
+      if (Math.hypot(dx, dy) < 1.5) slip = { x: slip.x + dx, y: slip.y + dy };
     }
-    mePrev ??= { x: me.x, y: me.y, hop: me.hop };
-    if (!yawChosen) chooseYaw();
   }
 
   for (const e of m.e) onEvent(e);
-  listen(m);
   if (m.st === 'count') {
     const n = Math.ceil(m.tm / TPS);
     if (n !== lastCount && n > 0) sound.play('beep');
@@ -396,52 +388,21 @@ function onSnapshot(m) {
   drawHud();
 }
 
-/** In first person, sounds come from where they happen. `floor` is the quietest they get. */
-function hearing(x, y, floor = 0.12) {
-  if (!firstPerson()) return {};
-  const dx = x - me.x, dy = y - me.y, far = Math.hypot(dx, dy);
-  const side = far > 0.4 ? (dx * Math.cos(yaw) + dy * Math.sin(yaw)) / far : 0;
-  return { volume: Math.max(floor, 1 / (1 + (far / 4) ** 2)), pan: side * 0.85 };
-}
-
-/** The small sounds that give away a monkey or a lit bomb close by. */
-const rolled = new Map(); // player -> distance since we last heard them
-function listen(m) {
-  if (!firstPerson() || snaps.length < 2) return;
-  const before = snaps.at(-2).p;
-  for (const p of m.p.values()) {
-    const was = before.get(p.id);
-    if (p.id === myId || !p.alive || !was) continue;
-    const far = (rolled.get(p.id) ?? 0) + Math.hypot(p.x - was.x, p.y - was.y);
-    const heard = far > 0.6 && Math.hypot(p.x - me.x, p.y - me.y) < 5;
-    if (heard) sound.play('roll', hearing(p.x, p.y));
-    rolled.set(p.id, far > 0.6 ? 0 : far);
+function onEvent([type, x, y, id, x2, y2]) {
+  if (type === 'fire') {
+    // Our own was already shown, the moment it went off here.
+    if (id !== myId || performance.now() - (shotAt.get(id) ?? -9999) > 1000) showShot(id, { x, y }, { x: x2, y: y2 });
+    return;
   }
-  for (const [, x, y, fuse] of m.r) {
-    if (fuse % 8 === 0 && Math.hypot(x - me.x, y - me.y) < 4) sound.play('fuse', hearing(x, y));
+  sound.play(type);
+  if (type === 'boom') shake = Math.min(shake + 4, 9);
+  if (type === 'bounce') burst(x, y, ['#c9d6ce', '#93a69c'], 5);
+  if (type === 'shoot') {
+    burst(x, y, ['#fff3c4', '#ffb02e', '#d8d8d8'], 7);
+    shotAt.set(id, performance.now());
   }
-}
-
-function onEvent([type, x, y, id]) {
-  if (type !== 'crate') {
-    const floor = { die: 0.4, gorilla: 0.7, squash: 0.7, roar: 0.3, stomp: 0.02 }[type];
-    // From above, its steps would thump at full volume all round long.
-    sound.play(type, type === 'stomp' && !firstPerson() ? { volume: 0.25 } : hearing(x, y, floor));
-  }
-  if (type === 'stomp' && firstPerson()) shake = Math.min(9, shake + 7 / (1 + Math.hypot(x - me.x, y - me.y) ** 2));
-  if (type === 'gorilla') announce('The Gorilla is loose!');
-  if (type === 'squash') announce('The Gorilla got squashed!');
-  if (type === 'dodge' && id === myId) announce('Nice leap!', 900);
-  if (type === 'bonk') burst(x, y, ['#ffe14d', '#ffffff'], 8);
-  if (type === 'bonk' && id === myId) announce('Bonk!', 900);
-  if (type === 'die' && id === myId && !room?.solo) announce('You\u2019re a ghost! Get close and screech', 3500);
-  if (type === 'throw' && id === myId) throws++;
-  if (type === 'land') burst(x, y, ['#ead5a4', '#c4a566'], 6);
-  if (type === 'boom') shake = Math.min(shake + 5, 9);
-  if (type === 'crate') burst(x, y, ['#b99a3e', '#8a6c26', '#dcc262'], 9);
+  if (type === 'volcano') shake = 14;
   if (type === 'pickup') burst(x, y, ['#ffffff', '#ffe14d'], 8);
-  if (type === 'slam') board3d?.drop(x, y);
-  if (type === 'slam') burst(x, y, ['#5a4a44', '#ff7a2e'], 6);
   if (type === 'die') {
     const p = room?.players.find((q) => q.id === id);
     const color = COLORS[p?.color ?? 0];
@@ -449,7 +410,19 @@ function onEvent([type, x, y, id]) {
   }
 }
 
-function announce(text, ms = 2200) { notice = { text, until: performance.now() + ms }; }
+function showShot(id, from, end) {
+  const now = performance.now(), color = colorOf(id);
+  shotAt.set(id, now);
+  beams.push({ ...from, end, color, at: now });
+  shake = Math.min(shake + 8, 12);
+  sound.play('fire');
+  burst(end.x, end.y, ['#ffffff', NEON[color], NEON[color]], 22);
+  // Light up the whole page. Never more than about twice a second, as fast flashing can cause seizures.
+  if (now - lastFlash < 450) return;
+  lastFlash = now;
+  $('flash').style.background = `color-mix(in srgb, ${NEON[color]} 30%, white)`;
+  $('flash').animate([{ opacity: 0.95 }, { opacity: 0.7, offset: 0.2 }, { opacity: 0 }], 750);
+}
 
 function burst(x, y, colors, n) {
   for (let i = 0; i < n; i++) {
@@ -466,26 +439,29 @@ function burst(x, y, colors, n) {
 /** One fixed step of our own input: send it, and act on it right away. */
 function localStep() {
   const pad = readPad();
-  turn(STEP);
   if (!latest || !latest.p.has(myId) || ws?.readyState !== 1) return;
-  let d = steer(KEYS[held.at(-1) ?? tapped] ?? pad);
+  // Sent in whole hundredths, and then used exactly as the server will use it.
+  let [x, y] = pushing(pad);
+  const long = Math.max(1, Math.hypot(x, y));
+  [x, y] = [Math.round(x / long * 100), Math.round(y / long * 100)];
   tapped = null;
-  steering = d;
-  // With the Gorilla in our face, hop on its own is enough to leap over it.
-  if (wantHop && !d) {
-    const chance = leapChance();
-    if (chance?.beast) d = chance.dir;
-  }
-  const input = {
-    t: 'i', s: ++seq, d, b: wantRocket ? 1 : 0, h: wantThrow ? 1 : 0, j: wantHop ? 1 : 0, f: firstPerson() ? heading : 0,
-  };
-  wantRocket = wantThrow = wantHop = false;
-  tell(input);
-  pending.push(input);
+  takeAim(x, y);
+  const fire = clicked || triggers.mouse || triggers.key || triggers.pad;
+  tell({ t: 'i', s: ++seq, x, y, a: Math.round(aim * 100), b: fire ? 1 : 0, v: seenTick() });
+  clicked = false;
+  const far = Math.max(1, Math.hypot(x / 100, y / 100));
+  const push = { x: x / 100 / far, y: y / 100 / far };
+  pending.push({ s: seq, push, fire });
   if (pending.length > 90) pending.shift();
-  mePrev = { x: me.x, y: me.y, hop: me.hop };
-  me.moving = false;
-  if (canMove()) advance(me, input, solid);
+  mePrev = { x: me.x, y: me.y };
+  const shot = canMove() && predict(push, fire);
+  if (shot) showShot(myId, shot, beamEnd(shot.x, shot.y, Math.round(aim * 100) / 100, walls));
+}
+
+/** The moment in the round that we're showing everyone else at, so the server can judge our shots by it. */
+function seenTick() {
+  const [a, b, k] = around(performance.now());
+  return Math.round(lerp(a.k, b.k, k) * 100) / 100;
 }
 
 // ---------- HUD ----------
@@ -498,10 +474,8 @@ function drawHud() {
   $('clock').className = left ? '' : 'breach';
 
   const mine = latest.p.get(myId);
-  const stats = mine && !mine.alive
-    ? [['Ghost', mine.rest ? `screech ready in ${Math.ceil(mine.rest / TPS)}` : 'screech ready']]
-    : mine
-    ? [['Bombs', mine.rockets], ['Range', mine.range], ['Speed', mine.speed + 1], ['Kick', mine.kick ? 'yes' : 'no']]
+  const stats = mine
+    ? [['Weapon', mine.weapon === 'laser' ? 'Laser' : 'Bazooka'], ['Speed', mine.speed + 1]]
     : [['Watching', 'you join next round']];
   const key = JSON.stringify(stats);
   if ($('stats').dataset.key !== key) {
@@ -514,18 +488,16 @@ function drawHud() {
       return li;
     }));
   }
-  drawHints(mine);
+  drawHints();
   setText($('banner'), bannerText());
 }
 
-/** The controls, for whatever the player is using. Kick is listed once they have it. */
-function drawHints(mine) {
+/** The controls, for whatever the player is using. */
+function drawHints() {
+  const bazooka = latest.p.get(myId)?.weapon === 'bazooka', act = bazooka ? 'shoot' : 'charge laser';
   const hints = usingPad
-    ? [['Stick', 'move'], ['A', 'drop bomb'], ['X', 'throw bomb'], ['Y', 'hop, or leap if moving']]
-    : [[firstPerson() ? 'WASD' : 'WASD / arrows', 'move'], ['Click', 'drop bomb'], ['E', 'throw bomb'], ['Space', 'hop, or leap if moving']];
-  if (mine && !mine.alive) hints.splice(1, 3, [usingPad ? 'A' : 'Click', 'screech']);
-  if (firstPerson()) hints.splice(1, 0, usingPad ? ['Right stick', 'look'] : ['Mouse or \u2190 \u2192', 'look']);
-  if (mine?.kick) hints.push(['Walk into a bomb', 'kick it']);
+    ? [['Left stick', 'roll'], ['Right stick', 'aim'], [bazooka ? 'A or trigger' : 'Hold A or trigger', act]]
+    : [['WASD / arrows', 'roll'], ['Mouse', 'aim'], [bazooka ? 'Click or Space' : 'Hold click or Space', act]];
   const key = JSON.stringify(hints);
   if ($('hints').dataset.key === key) return;
   $('hints').dataset.key = key;
@@ -538,38 +510,12 @@ function drawHints(mine) {
   }));
 }
 
-let steering = 0; // the direction being held right now
-
-/** Is there something ahead to leap over, with somewhere to land? If so, which way, and is it the Gorilla? */
-function leapChance() {
-  if (latest?.st !== 'play' || !me?.alive || me.hop || me.stun) return null;
-  const dir = steering || (firstPerson() ? heading : me.dir);
-  if (!leapTarget(me, dir, solid)) return null;
-  let beast = false;
-  if (latest.go) {
-    const dx = latest.go[0] - me.x, dy = latest.go[1] - me.y;
-    const ahead = dx * DX[dir] + dy * DY[dir], aside = Math.abs(dx * DY[dir]) + Math.abs(dy * DX[dir]);
-    beast = ahead > 0.3 && ahead < 2.2 && aside < 0.6;
-  }
-  return beast || solid(Math.round(me.x) + DX[dir], Math.round(me.y) + DY[dir]) ? { dir, beast } : null;
-}
-
-/** Is there a bomb under us or just ahead? The server picks the same way. */
-function canThrow() {
-  if (latest.st !== 'play' || !me?.alive) return false;
-  const x = Math.round(me.x), y = Math.round(me.y);
-  return latest.r.some((r) => {
-    const rx = Math.round(r[1]), ry = Math.round(r[2]);
-    return (rx === x && ry === y) || (rx === x + DX[me.dir] && ry === y + DY[me.dir]);
-  });
-}
-
 function bannerText() {
-  if (latest.st === 'count') return String(Math.ceil(latest.tm / TPS) || '');
-  if (latest.st === 'play') {
-    if (performance.now() < notice.until) return notice.text;
-    return latest.k < TPS * 0.7 ? 'Go bananas!' : '';
+  if (latest.st === 'count') {
+    const weapon = latest.p.get(myId)?.weapon, n = Math.ceil(latest.tm / TPS) || '';
+    return weapon ? `${weapon === 'laser' ? 'Laser!' : 'Bazooka!'}\n${n}` : String(n);
   }
+  if (latest.st === 'play') return latest.k < TPS * 0.7 ? 'Go bananas!' : '';
   if (room?.solo) return 'Practice over';
   const w = room?.players.find((p) => p.id === room.winner);
   if (!w) return 'Draw';
@@ -582,15 +528,10 @@ const board = $('board').getContext('2d');
 board.imageSmoothingEnabled = false;
 
 // The same words as the stats bar, so players can connect the two.
-const ITEM_LABELS = { rocket: 'Bombs', range: 'Range', speed: 'Speed', kick: 'Kick' };
-
-/** Jungle round the edge, tiki pillars inside, and boulders wherever the volcano hit. */
-function wallAt(x, y) {
-  if (!x || !y || x === W - 1 || y === H - 1) return sprites.jungle;
-  return x % 2 || y % 2 ? sprites.boulder : sprites.tiki;
-}
+const ITEM_LABELS = { speed: 'Speed' };
 
 const lerp = (a, b, k) => a + (b - a) * k;
+const turnTo = (a, b, k) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * k; // the short way round
 
 /** The two snapshots around the moment we're drawing, and the blend between them. */
 function around(now) {
@@ -601,91 +542,150 @@ function around(now) {
   return [a, b, a === b ? 0 : Math.max(0, Math.min(1, (t - a.at) / (b.at - a.at)))];
 }
 
-function drawFire(g, i, ttl, kind, now) {
-  const x = (i % W) * T, y = Math.floor(i / W) * T;
-  const age = 1 - ttl / FIRE_TICKS;
-  const swell = Math.min(1, age * 6 + 0.4) * Math.min(1, (1 - age) * 3);
-  const flicker = Math.floor(now / 50) % 2;
-  [['#f0532d', 14], ['#ffb02e', 10], ['#fff3c4', 5]].forEach(([color, width], n) => {
-    const w = Math.max(1, Math.round(width * swell) - (n === 1 ? flicker : 0)) * PX;
-    const o = Math.round((T - w) / 2);
+/** A round blast in the flat view, reaching exactly as far as it hurts. */
+function drawBlast(g, x, y, ttl) {
+  const age = 1 - ttl / BLAST_TICKS, grow = Math.min(1, age * 5 + 0.25), fade = Math.min(1, (1 - age) * 1.8);
+  g.globalAlpha = fade;
+  for (const [color, part] of [['#f0532d', 1], ['#ffb02e', 0.72], ['#fff3c4', 0.4]]) {
     g.fillStyle = color;
-    if (kind !== 2) g.fillRect(x, y + o, T, w);
-    if (kind !== 1) g.fillRect(x + o, y, w, T);
-  });
-}
-
-/** The tile our next bomb goes on, and whether we can drop one there right now. */
-function bombTarget() {
-  const x = Math.round(me.x), y = Math.round(me.y);
-  const placed = [...latest.r, ...latest.air].filter((r) => r[4] === myId).length;
-  const ready = placed < me.rockets && !latest.f.some(([i]) => i === idx(x, y))
-    && !latest.r.some((r) => Math.round(r[1]) === x && Math.round(r[2]) === y);
-  return { x, y, ready };
-}
-
-/** Mark the tile our next bomb goes on. It's faint while we can't drop one there. */
-function drawTarget(g, color, now) {
-  const { x, y, ready } = bombTarget();
-  const left = x * T, top = y * T;
-  g.globalAlpha = ready ? 0.45 + Math.sin(now / 160) * 0.1 : 0.12;
-  g.fillStyle = color;
-  g.fillRect(left, top, T, T);
-  g.globalAlpha = ready ? 1 : 0.35;
-  // Corner brackets, which stay visible around the monkey.
-  for (const [fill, long, thick] of [['#10161c', 17, 7], [color, 15, 4]]) {
-    g.fillStyle = fill;
-    for (const [cx, cy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
-      g.fillRect(left + cx * (T - long), top + cy * (T - thick), long, thick);
-      g.fillRect(left + cx * (T - thick), top + cy * (T - long), thick, long);
-    }
+    g.beginPath();
+    g.arc((x + 0.5) * T, (y + 0.5) * T, BLAST_RADIUS * part * grow * T, 0, Math.PI * 2);
+    g.fill();
   }
   g.globalAlpha = 1;
 }
 
+const sight = $('sight').getContext('2d');
+
+function clearSight() {
+  // As sharp as the screen allows, unlike the pixel art, so that the lines can be very thin.
+  const c = sight.canvas, scale = Math.min(devicePixelRatio || 1, 2);
+  const w = Math.round(c.clientWidth * scale), h = Math.round(c.clientHeight * scale);
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  sight.clearRect(0, 0, w, h);
+  return { w, h, scale };
+}
+
+const BEAM_MS = 600; // how long a shot can be seen
+
+/** Aiming lines and lasers, over either view. `toScreen` turns a place on the board into 0 to 1 across the picture. */
+function drawSights(now, guys, toScreen) {
+  const { w, h, scale } = clearSight(), g = sight, tile = w / W;
+  const place = ({ x, y }) => { const [u, v] = toScreen(x, y); return [u * w, v * h]; };
+  /** From the front of a monkey, clear of its body, which stands up the screen from its ball. */
+  const front = (p, end) => {
+    const dx = end.x - p.x, dy = end.y - p.y, far = Math.hypot(dx, dy) || 1;
+    const k = Math.min(1, (0.6 + 0.45 * Math.max(0, -dy / far)) / far);
+    return { x: p.x + dx * k, y: p.y + dy * k };
+  };
+  const line = (from, to, style, width) => {
+    g.strokeStyle = style;
+    g.lineWidth = width;
+    g.beginPath();
+    g.moveTo(...from);
+    g.lineTo(...to);
+    g.stroke();
+  };
+  g.save();
+  g.lineCap = 'round';
+
+  for (const p of guys) {
+    const mine = p.id === myId;
+    if (mine && p.weapon === 'bazooka') {
+      // Along the way a coconut would go: to the first wall, off it, and on to where it would burst.
+      const s = { x: p.x, y: p.y, vx: Math.sin(p.aim) * SHELL_SPEED, vy: Math.cos(p.aim) * SHELL_SPEED, bounced: 0 }, hits = [];
+      fly(s, 10, walls, hits); // far longer than it can stay in the air
+      if (hits.length < 2) continue;
+      const from = place(front(p, hits[0])), bounce = place(hits[0]), to = place(hits[1]), color = NEON[colorOf(p.id)];
+      g.globalAlpha = latest.c.filter((c) => c[7] === myId).length < MAX_SHELLS ? 1 : 0.35;
+      g.shadowColor = g.fillStyle = color;
+      g.shadowBlur = 9 * scale;
+      for (let n = 0; n < 3; n++) { // each pass adds to the glow
+        line(from, bounce, color, 1.5 * scale);
+        line(bounce, to, color, 1.5 * scale);
+        g.beginPath();
+        g.arc(...to, 7 * scale, 0, Math.PI * 2); // where it bursts
+        g.stroke();
+      }
+      for (const spot of [bounce, to]) {
+        g.beginPath();
+        g.arc(...spot, 3 * scale, 0, Math.PI * 2);
+        g.fill();
+      }
+      continue;
+    }
+    if (!mine && !p.charge) continue; // others only show while charging, as a warning
+    const end = beamEnd(p.x, p.y, p.aim, walls), from = place(front(p, end)), to = place(end), color = NEON[colorOf(p.id)];
+    g.globalAlpha = mine ? (p.cool ? 0.35 : 1) : 0.4 + 0.6 * p.charge;
+    g.shadowColor = g.fillStyle = color;
+    g.shadowBlur = (9 + 16 * p.charge) * scale;
+    for (let n = 0; n < 3; n++) line(from, to, color, (1.5 + 1.5 * p.charge) * scale); // each pass adds to the glow
+    if (p.charge > 0.5) line(from, to, '#ffffff', scale);
+    g.beginPath();
+    g.arc(...to, (3 + 4 * p.charge) * scale, 0, Math.PI * 2);
+    g.fill();
+    const full = p.charge || (p.cool ? 1 - p.cool : 0);
+    if (!mine || !full) continue; // a ring fills up around us as it charges, and again as it cools
+    g.strokeStyle = p.charge ? color : '#ffffff';
+    g.lineWidth = 3.5 * scale;
+    g.beginPath();
+    g.arc(...place(p), 0.72 * tile, -Math.PI / 2, (full * 2 - 0.5) * Math.PI);
+    g.stroke();
+  }
+
+  beams = beams.filter((b) => now - b.at < BEAM_MS);
+  for (const b of beams) {
+    const fade = 1 - (now - b.at) / BEAM_MS, from = place(front(b, b.end)), to = place(b.end);
+    g.globalAlpha = Math.min(1, fade * 2);
+    g.shadowColor = NEON[b.color];
+    g.shadowBlur = 34 * scale;
+    for (let n = 0; n < 2; n++) line(from, to, NEON[b.color], 0.6 * tile * fade);
+    g.shadowBlur = 8 * scale;
+    line(from, to, '#ffffff', 0.28 * tile * fade);
+  }
+  g.restore();
+}
+
 const colorOf = (id) => room?.players.find((p) => p.id === id)?.color ?? 0;
 
-/** Every bomb where it should be drawn right now. z is its height, if it's been thrown. */
-function bombsNow([a, b, k]) {
-  const bombIn = (snap, id) => snap.r.find((r) => r[0] === id) ?? snap.air.find((r) => r[0] === id);
-  return [...latest.r, ...latest.air].map(([id, x, y, fuse, owner, z = 0]) => {
-    const from = bombIn(a, id), to = bombIn(b, id);
-    if (!from || !to) return { rx: x, ry: y, z, fuse, owner };
-    return {
-      rx: lerp(from[1], to[1], k), ry: lerp(from[2], to[2], k), z: lerp(from[5] ?? 0, to[5] ?? 0, k), fuse, owner,
-    };
+/**
+ * Every coconut in flight, where it is at this very moment. They're so predictable that
+ * they can be flown on from the last snapshot, which gives everyone a fair chance to dodge.
+ */
+function shellsNow(now) {
+  const since = Math.max(0, Math.min(0.15, (now - clockOffset - latest.at) / 1000));
+  return latest.c.map(([id, x, y, vx, vy, bounced, age, owner]) => {
+    const s = { id, x, y, vx, vy, bounced, age, color: colorOf(owner) };
+    fly(s, since, walls);
+    s.hot = s.bounced > 0; // the next thing it touches sets it off
+    return s;
   });
 }
 
-const GHOST_HEIGHT = 0.39; // as part of a hop, which puts a ghost's eyes over the walls
-const myHeight = (blend) => (me.alive ? lerp(hopHeight(mePrev.hop), hopHeight(me.hop), blend) : GHOST_HEIGHT);
-
-/** The Gorilla where it should be drawn right now, or null. */
-function beastNow([a, b, k]) {
-  if (!latest.go) return null;
-  const [x, y, dir, stun, smash] = latest.go, from = a.go ?? latest.go, to = b.go ?? latest.go;
-  return {
-    x: lerp(from[0], to[0], k), y: lerp(from[1], to[1], k), dir,
-    moving: from[0] !== to[0] || from[1] !== to[1], stunned: stun > 0, smashing: smash > 0,
-  };
-}
-
 /** Every living player where they should be drawn right now. */
-function guysNow([a, b, k], blend) {
+function guysNow([a, b, k], blend, now) {
   const guys = [];
   for (const p of latest.p.values()) {
+    if (!p.alive) continue;
     if (p.id === myId && me) {
-      guys.push({ ...me, x: lerp(mePrev.x, me.x, blend), y: lerp(mePrev.y, me.y, blend), height: myHeight(blend) });
+      guys.push({ ...me, aim, x: lerp(mePrev.x, me.x, blend) + slip.x, y: lerp(mePrev.y, me.y, blend) + slip.y });
     } else {
       const from = a.p.get(p.id) ?? p, to = b.p.get(p.id) ?? p;
-      guys.push({ ...to, x: lerp(from.x, to.x, k), y: lerp(from.y, to.y, k), height: p.alive ? lerp(hopHeight(from.hop), hopHeight(to.hop), k) : GHOST_HEIGHT });
+      guys.push({ ...to, aim: turnTo(from.aim, to.aim, k), x: lerp(from.x, to.x, k), y: lerp(from.y, to.y, k) });
     }
+  }
+  for (const p of guys) {
+    p.moving = Math.hypot(p.vx, p.vy) > 0.4;
+    p.recoil = Math.max(0, 1 - (now - (shotAt.get(p.id) ?? -999)) / 300);
+    p.charge = Math.min(1, p.charge / CHARGE_TICKS); // from here on, both are 0 to 1
+    p.cool /= COOL_TICKS;
   }
   return guys.sort((p, q) => p.y - q.y);
 }
 
-const breachWarnings = () => (latest.k > ROUND_TICKS - 3 * TPS && latest.st === 'play'
-  ? SPIRAL.slice(latest.br, latest.br + 4) : []);
+/** How brightly to flash the edges, in the last seconds before the lava. */
+const lavaWarning = (now) => (latest.k > ROUND_TICKS - 3 * TPS && latest.st === 'play'
+  ? (Math.floor(now / 120) % 2 ? 0.9 : 0.4) : 0);
 
 function textStyle(g, size) {
   g.font = `700 ${size}px "Cascadia Mono", Consolas, Menlo, monospace`;
@@ -721,14 +721,15 @@ function drawArrow(g, x, y) {
 
 let board3d = null; // stays null if the browser can't do it, and the flat view is used
 let parade3d = null;
+let shotHeight = 0; // in the 3D view
 let want3d = localStorage.getItem('view') !== 'flat';
 
 function showView() {
-  const on = !!board3d && (want3d || !!room?.first);
+  const on = want3d && !!board3d;
   $('board3d').hidden = !on;
   $('parade3d').hidden = !(want3d && parade3d);
   $('parade').hidden = !$('parade3d').hidden;
-  $('view').hidden = !board3d || !!room?.first; // first person has no flat version
+  $('view').hidden = !board3d;
   $('view').textContent = on ? '3D on' : '3D off';
 }
 
@@ -747,249 +748,138 @@ $('view').onclick = () => {
 
 // Loaded separately, so that the game still runs if this file or WebGL is missing.
 import('./render3d.js').then((r) => {
+  shotHeight = r.SHOT_HEIGHT;
   board3d = r.createBoard($('board3d'));
   parade3d = r.createParade($('parade3d'));
   for (const id of ['board3d', 'parade3d']) $(id).addEventListener('webglcontextlost', () => give3dUp('context lost'));
   showView();
 }).catch(give3dUp);
 
-/** Can a point be seen from our eyes, or is something solid in the way? */
-function inSight(x, height, y, eye) {
-  const far = Math.hypot(x - eye.x, y - eye.y), steps = Math.ceil(far / 0.08);
-  for (let n = 1; n < steps; n++) {
-    const k = n / steps;
-    const cx = Math.round(lerp(eye.x, x, k)), cy = Math.round(lerp(eye.y, y, k));
-    if (grid[idx(cx, cy)] && lerp(eye.height, height, k) < 1) return false;
-  }
-  return true;
-}
-
-/** A flashing sign at the bottom of the screen when a leap would get us somewhere. */
-function drawLeapSign(g, now) {
-  const chance = leapChance();
-  if (!chance) return;
-  const button = usingPad ? 'Y' : 'SPACE';
-  const forward = usingPad ? 'STICK' : firstPerson() ? 'W' : 'MOVE';
-  const text = chance.beast ? `${button} to leap over him!` : `${steering ? '' : `${forward} + `}${button} to hop over`;
-  const flash = calm.matches || Math.floor(now / (chance.beast ? 90 : 220)) % 2 === 0;
-  const size = Math.round((chance.beast ? 30 : 22) * (calm.matches ? 1 : 1 + 0.05 * Math.sin(now / 90)));
-  textStyle(g, size);
-  const w = g.measureText(text).width + 36, h = size + 22, x = W * T / 2, y = H * T - 108;
-  const bright = chance.beast ? '#ff4a32' : '#ffd23f';
-  g.fillStyle = '#10161c';
-  g.fillRect(x - w / 2 - 4, y - h / 2 - 4, w + 8, h + 8);
-  g.fillStyle = flash ? bright : '#10161c';
-  g.fillRect(x - w / 2, y - h / 2, w, h);
-  g.fillStyle = flash ? '#10161c' : bright;
-  g.fillText(text, x, y + size * 0.34);
-}
-
-/** A ghost has put our light out: only a small circle around us is left. */
-function drawDark(g, x, y, reach) {
-  const dark = Math.min(1, (me?.alive ? me.dark : 0) / 12); // comes back gently
-  if (!dark) return;
-  const shade = g.createRadialGradient(x, y, reach * 0.25, x, y, reach);
-  shade.addColorStop(0, 'rgba(0,0,0,0)');
-  shade.addColorStop(1, `rgba(0,0,0,${0.97 * dark})`);
-  g.fillStyle = shade;
-  g.fillRect(0, 0, W * T, H * T);
-}
-
-/** Text for first person. Names behind walls stay hidden, or they'd give players away. */
-function drawFirstText(g, guys, pixel, blend) {
-  const eye = { x: lerp(mePrev.x, me.x, blend), y: lerp(mePrev.y, me.y, blend), height: 0.52 + myHeight(blend) * HOP_RISE };
-  textStyle(g, 14);
-  for (const [i, type] of latest.i) {
-    const x = i % W, y = Math.floor(i / W);
-    if (Math.hypot(x - eye.x, y - eye.y) > 4 || !inSight(x, 0.5, y, eye)) continue;
-    const at = pixel(x, -0.05, y);
-    if (at) outlinedText(g, ITEM_LABELS[type], ...at);
-  }
-  for (const p of guys) {
-    const height = 0.5 + p.height * HOP_RISE;
-    if (p.id === myId || !inSight(p.x, height, p.y, eye)) continue;
-    const at = pixel(p.x, height + 0.68, p.y);
-    if (at) outlinedText(g, room?.players.find((q) => q.id === p.id)?.name ?? '', ...at);
-  }
-  const middle = W * T / 2, x = Math.round(me.x), y = Math.round(me.y);
-  drawDark(g, middle, H * T / 2, 330);
-  g.fillStyle = 'rgba(255,255,255,0.7)';
-  g.fillRect(middle - 2, H * T / 2 - 2, 4, 4);
-  const key = usingPad ? 'X' : 'E';
-  if (me.stun) {
-    textStyle(g, 22);
-    g.fillStyle = '#ffe14d';
-    outlinedText(g, 'Dizzy!', middle, H * T - 60);
-  } else if (latest.st === 'play' && me.alive && latest.r.some((r) => Math.round(r[1]) === x && Math.round(r[2]) === y)) {
-    textStyle(g, 20);
-    g.fillStyle = Math.floor(performance.now() / 150) % 2 ? '#ff7b6b' : '#ffd23f';
-    outlinedText(g, `Bomb under you! Run, or ${key} to throw`, middle, H * T - 60);
-  } else if (throws < 3 && canThrow()) {
-    textStyle(g, 18);
-    g.fillStyle = '#ffd23f';
-    outlinedText(g, `${key}: throw`, middle, H * T - 60);
-  }
-  if (!document.pointerLockElement && !usingPad) {
-    textStyle(g, 14);
-    outlinedText(g, 'Click to look with the mouse', middle, H * T - 24);
-  }
-}
-
 /** The 3D canvas shows the world. The flat canvas on top of it only holds the text. */
-function draw3d(now, blend, dt) {
-  const g = board;
-  const at = around(now), guys = guysNow(at, blend), playing = latest.st === 'play' && me?.alive;
-  const first = firstPerson() ? { x: lerp(mePrev.x, me.x, blend), y: lerp(mePrev.y, me.y, blend), height: myHeight(blend), yaw, pitch,
-    tilt: Math.sin(now / 110) * 0.16 * Math.min(1, me.stun / 12), dark: me.alive ? Math.min(1, me.dark / 12) : 0 } : null;
-  const near = (x, y) => first && Math.hypot(x - first.x, y - first.y) < 0.6;
-  const tile = (i) => ({ x: i % W, y: Math.floor(i / W) });
+function draw3d(now, guys, shells, dt) {
+  const g = board, newest = beams.at(-1);
+  const mine = guys.find((p) => p.id === myId);
   const toScreen = board3d.draw({
-    grid, now, dt, first, beast: beastNow(at),
+    walls, now, dt, shells,
+    blasts: latest.b.map(([x, y, ttl]) => ({ x, y, ttl })),
+    glow: newest && { ...newest, power: Math.max(0, 1 - (now - newest.at) / BEAM_MS) },
     shake: calm.matches ? 0 : shake,
-    guys: guys.filter((p) => !first || p.id !== myId).map((p) => ({ id: p.id, x: p.x, y: p.y, dir: p.dir, moving: p.moving, height: p.height, ghost: !p.alive, stunned: p.stun > 0, color: colorOf(p.id) })),
-    bombs: bombsNow(at).map(({ rx, ry, z, fuse, owner }) => ({
-      x: rx + (fuse < TPS ? Math.sin(now / 18) * 0.025 : 0), y: ry, z, color: colorOf(owner),
-      hot: fuse < TPS && Math.floor(fuse / 3) % 2 === 1, size: (1 + Math.sin(fuse / 4) * 0.05) * (!z && near(rx, ry) ? 0.45 : 1), // or our eyes would be inside it
-      spin: z ? now / 90 : 0,
-    })),
-    fires: latest.f.map(([i, ttl, kind]) => ({ ...tile(i), ttl, kind })),
-    items: latest.i.map(([i, type]) => ({ ...tile(i), type })),
-    target: playing ? { ...bombTarget(), color: COLORS[colorOf(myId)] } : null,
-    warnings: breachWarnings().map(([x, y], n) => ({ x, y, strength: (0.9 - n * 0.2) * (Math.floor(now / 120) % 2 ? 1 : 0.5) })),
+    guys: guys.map((p) => ({ ...p, color: colorOf(p.id) })),
+    items: latest.i.map(([x, y, type]) => ({ x, y, type })),
+    lavaDeep: lavaAt(latest.k),
+    warning: lavaWarning(now),
     particles: particles.map((p) => ({
       x: p.x / T - 0.5, y: p.y / T - 0.5, color: p.color, size: p.size / T, age: 1 - p.life / p.born,
     })),
   });
-  const pixel = (x, height, y) => toScreen(x, height, y)?.map((n, i) => Math.round(n * (i ? H : W) * T));
+  drawSights(now, guys, (x, y) => toScreen(x, shotHeight, y));
+  const pixel = (x, height, y) => toScreen(x, height, y).map((n, i) => Math.round(n * (i ? H : W) * T));
 
   g.clearRect(0, 0, W * T, H * T);
-  if (first) {
-    drawFirstText(g, guys, pixel, blend);
-    return drawLeapSign(g, now);
-  }
   textStyle(g, 11);
-  for (const [i, type] of latest.i) outlinedText(g, ITEM_LABELS[type], ...pixel(i % W, 0, Math.floor(i / W) + 0.55));
+  for (const [x, y, type] of latest.i) outlinedText(g, ITEM_LABELS[type], ...pixel(x, 0, y + 0.55));
   textStyle(g, 14);
   for (const p of guys) {
-    const [x, y] = pixel(p.x, 1.1 + p.height * HOP_RISE, p.y - 0.42);
+    const [x, y] = pixel(p.x, 1.9, p.y - 0.42);
     outlinedText(g, room?.players.find((q) => q.id === p.id)?.name ?? '', x, y);
+    if (p === mine && latest.st === 'count') drawArrow(g, x, Math.max(12, y - 26 + Math.round(Math.sin(now / 120) * 3)));
   }
-  if (!me) return;
-  drawDark(g, ...pixel(me.x, 0.4, me.y), 120);
-  const [x, y] = pixel(lerp(mePrev.x, me.x, blend), 1.1, lerp(mePrev.y, me.y, blend) - 0.42);
-  if (throws < 3 && canThrow()) {
-    g.fillStyle = '#ffd23f';
-    outlinedText(g, `${usingPad ? 'X' : 'E'}: throw`, x, Math.max(16, y - 18));
-  }
-  drawLeapSign(g, now);
-  if (latest.st === 'count') drawArrow(g, x, Math.max(12, y - 26 + Math.round(Math.sin(now / 120) * 3)));
 }
 
 function draw(now, blend, dt) {
   const g = board;
   g.setTransform(1, 0, 0, 1, 0, 0);
-  if (!latest || !grid) {
+  if (!latest || !walls) {
     g.clearRect(0, 0, W * T, H * T);
+    clearSight();
     return;
   }
   shake = Math.max(0, shake - dt * 22);
   stepParticles(dt);
-  if (board3d && (want3d || room?.first)) {
+  const settled = Math.exp(-dt * 14);
+  slip = { x: slip.x * settled, y: slip.y * settled };
+  if (me) takeAim();
+  const guys = guysNow(around(now), blend, now), shells = shellsNow(now);
+  for (const s of shells) { // a trail of smoke
+    if (Math.random() > dt * 28) continue;
+    particles.push({ x: (s.x + 0.5) * T, y: (s.y + 0.5) * T, vx: 0, vy: 0, life: 0.3, born: 0.3, color: s.hot ? '#ffb02e' : '#efe6d2', size: PX * 1.5 });
+  }
+  if (latest.st === 'play') {
+    sound.whine(new Map(guys.filter((p) => p.charge).map((p) => [p.id, { level: p.charge, volume: p.id === myId ? 0.07 : 0.03 }])));
+  } else sound.whine(new Map());
+  if (board3d && want3d) {
     try {
-      return draw3d(now, blend, dt);
+      return draw3d(now, guys, shells, dt);
     } catch (err) {
       give3dUp(err);
     }
-  }  if (shake && !calm.matches) {
+  }
+  if (shake && !calm.matches) {
     g.translate(Math.round((Math.random() - 0.5) * shake), Math.round((Math.random() - 0.5) * shake));
   }
 
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
-      const c = grid[idx(x, y)];
-      const img = c === WALL ? wallAt(x, y) : c === CRATE ? sprites.crate : sprites.floor[(x + y) % 2];
-      g.drawImage(img, x * T, y * T, T, T);
+      const edge = !x || !y || x === W - 1 || y === H - 1;
+      g.drawImage(edge ? sprites.jungle : sprites.floor, x * T, y * T, T, T);
     }
   }
 
-  // Warn about the next tiles to be sealed off.
-  breachWarnings().forEach(([x, y], n) => {
-    g.fillStyle = `rgba(255,70,50,${(0.6 - n * 0.12) * (Math.floor(now / 120) % 2 ? 1 : 0.6)})`;
-    g.fillRect(x * T, y * T, T, T);
-  });
+  const deep = lavaAt(latest.k), warning = lavaWarning(now);
+  if (deep || warning) {
+    const x = (ARENA.left + 0.5) * T, y = (ARENA.top + 0.5) * T, w = (ARENA.right - ARENA.left) * T, h = (ARENA.bottom - ARENA.top) * T;
+    const band = (color, d) => {
+      g.fillStyle = color;
+      for (const r of [[x, y, w, d], [x, y + h - d, w, d], [x, y + d, d, h - d * 2], [x + w - d, y + d, d, h - d * 2]]) g.fillRect(...r);
+    };
+    if (deep) {
+      band('#ffc23a', Math.min(h / 2, deep * T + PX));
+      band('#e8431a', Math.min(h / 2, deep * T));
+    } else band(`rgba(255,70,50,${warning})`, 0.35 * T);
+  }
 
-  if (latest.st === 'play' && me?.alive) drawTarget(g, COLORS[colorOf(myId)], now);
+  for (const wall of walls) {
+    for (const [x, y] of stones(wall)) g.drawImage(sprites.tiki, Math.round(x * T), Math.round(y * T), T, T);
+  }
 
-  for (const [i, type] of latest.i) {
-    const bob = Math.round(Math.sin(now / 200 + i) * 1.5);
-    g.drawImage(sprites.items[type], (i % W) * T, Math.floor(i / W) * T + bob, T, T);
+  const mine = guys.find((p) => p.id === myId);
+  drawSights(now, guys, (x, y) => [(x + 0.5) / W, (y + 0.5) / H]);
+
+  for (const [x, y, type] of latest.i) {
+    const bob = Math.round(Math.sin(now / 200 + x) * 1.5);
+    g.drawImage(sprites.items[type], Math.round(x * T), Math.round(y * T) + bob, T, T);
   }
   // Labels go on after every upgrade is drawn, so the one below never covers a label.
   textStyle(g, 11);
-  for (const [i, type] of latest.i) {
-    outlinedText(g, ITEM_LABELS[type], (i % W + 0.5) * T, (Math.floor(i / W) + 1) * T + 2);
+  for (const [x, y, type] of latest.i) outlinedText(g, ITEM_LABELS[type], (x + 0.5) * T, (y + 1) * T + 2);
+
+  for (const s of shells) {
+    const img = sprites.coconuts[s.color][s.hot ? 1 : 0], size = SHELL_RADIUS * 2.4 * T;
+    g.save();
+    g.translate((s.x + 0.5) * T, (s.y + 0.5) * T);
+    g.rotate(now / 90);
+    g.drawImage(img, -size / 2, -size / 2 * img.height / img.width, size, size * img.height / img.width);
+    g.restore();
   }
 
-  const at = around(now), bombs = bombsNow(at), guys = guysNow(at, blend);
-  const drawBomb = ({ rx, ry, z, fuse, owner }) => {
-    const hot = fuse < TPS ? Math.floor(fuse / 3) % 2 : 0;
-    const img = sprites.rockets[colorOf(owner)][hot];
-    const jitter = fuse < TPS ? Math.round(Math.sin(now / 18) * 1.5) : 0;
-    const s = 1 + Math.sin(fuse / 4) * 0.05;
-    const w = Math.round(img.width * PX * s), h = Math.round(img.height * PX * s);
-    const cx = (rx + 0.5) * T + jitter, bottom = (ry + 1 - z) * T - PX;
-    if (z) {
-      g.fillStyle = 'rgba(0,0,0,0.3)';
-      g.fillRect(Math.round(cx - 5 * PX), Math.round((ry + 1) * T - 3 * PX), 10 * PX, 2 * PX);
-    }
-    g.drawImage(img, Math.round(cx - w / 2), Math.round(bottom - h), w, h);
-    // The lit end of the fuse.
-    g.fillStyle = Math.floor(now / 70) % 2 ? '#ffb02e' : '#f0532d';
-    g.fillRect(Math.round(cx + PX), Math.round(bottom - h), 2 * PX, 2 * PX);
-  };
-  for (const r of bombs) if (!r.z) drawBomb(r);
-
-  for (const [i, ttl, kind] of latest.f) drawFire(g, i, ttl, kind, now);
-
-  for (const p of guys) {
-    g.globalAlpha = p.alive ? 1 : 0.35;
-    drawGuy(g, colorOf(p.id), p.dir, p.moving, now, (p.x + 0.5) * T, (p.y + 0.5 - (p.alive ? p.height : 0)) * T);
-    g.globalAlpha = 1;
-  }
-  const beast = beastNow(at);
-  if (beast) {
-    const { width, height } = sprites.gorilla, wag = beast.moving || beast.smashing ? Math.round(Math.sin(now / 90) * 2) : 0;
-    g.drawImage(sprites.gorilla, Math.round((beast.x + 0.5) * T - width * PX / 2) + wag, Math.round((beast.y + 1) * T - height * PX), width * PX, height * PX);
-  }
-  for (const r of bombs) if (r.z) drawBomb(r); // in the air, so above the monkeys
+  for (const p of guys) drawGuy(g, colorOf(p.id), p.aim, p.moving, now, (p.x + 0.5) * T, (p.y + 0.5) * T, p.weapon, p.recoil, p.charge);
+  for (const [x, y, ttl] of latest.b) drawBlast(g, x, y, ttl);
   // Names go on after everyone is drawn, so no monkey covers one.
   textStyle(g, 14);
   for (const p of guys) {
     const name = room?.players.find((q) => q.id === p.id)?.name ?? '';
-    outlinedText(g, name, Math.round((p.x + 0.5) * T), Math.round((p.y + 0.5) * T) - 43);
-  }
-
-  for (const p of [...guys.filter((q) => q.stun), ...(beast?.stunned ? [beast] : [])]) {
-    outlinedText(g, '\u2605 \u2605 \u2605', (p.x + 0.5) * T + Math.sin(now / 120) * 6, (p.y + 0.5) * T - 24);
-  }
-  if (me) drawDark(g, (me.x + 0.5) * T, (me.y + 0.5) * T, 120);
-
-  if (throws < 3 && canThrow()) {
-    const x = Math.round((me.x + 0.5) * T), y = Math.max(16, Math.round((me.y + 0.5) * T) - 61);
-    g.fillStyle = '#ffd23f';
-    outlinedText(g, `${usingPad ? 'X' : 'E'}: throw`, x, y);
+    outlinedText(g, name, Math.round((p.x + 0.5) * T), Math.round((p.y + 0.5) * T) - 56);
   }
 
   // Point out your own monkey while the countdown runs.
-  if (latest.st === 'count' && me) {
-    drawArrow(g, (me.x + 0.5) * T, me.y * T - 40 + Math.round(Math.sin(now / 120) * 3));
+  if (latest.st === 'count' && mine) {
+    drawArrow(g, (mine.x + 0.5) * T, Math.max(12, (mine.y + 0.5) * T - 80 + Math.round(Math.sin(now / 120) * 3)));
   }
 
   for (const p of particles) {
     g.fillStyle = p.color;
     g.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
   }
-  drawLeapSign(g, now);
 }
 
 const parade = $('parade').getContext('2d');
@@ -1006,7 +896,7 @@ function drawParade(now, dt) {
   const time = calm.matches ? 0 : now;
   COLORS.forEach((_, i) => {
     const x = ((time / 14 + i * 68) % 544) - 32;
-    drawGuy(parade, i, 2, !calm.matches, time + i * 40, x, 54);
+    drawGuy(parade, i, Math.PI / 2, !calm.matches, time + i * 40, x, 60, WEAPONS[i % 2]);
   });
 }
 
@@ -1027,3 +917,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+
+const resume = sessionStorage.getItem('resume');
+sessionStorage.removeItem('resume');
+if (resume) connect(JSON.parse(resume));

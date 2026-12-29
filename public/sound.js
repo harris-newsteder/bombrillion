@@ -1,7 +1,6 @@
 // Every sound is synthesised, so there are no audio files to load.
 let ctx = null;
 let noise = null;
-let effectsOut = null; // where the effect being played goes
 let muted = localStorage.getItem('muted') === '1';
 
 // Browsers only allow audio after the player has clicked or pressed a key.
@@ -27,7 +26,7 @@ function envelope(volume, start, length) {
   const g = ctx.createGain();
   g.gain.setValueAtTime(volume, start);
   g.gain.exponentialRampToValueAtTime(0.001, start + length);
-  g.connect(effectsOut);
+  g.connect(ctx.destination);
   return g;
 }
 
@@ -66,7 +65,7 @@ function cry(pitches, length, volume, delay) {
   out.gain.exponentialRampToValueAtTime(volume, t + 0.02);
   out.gain.setValueAtTime(volume, t + length * 0.6);
   out.gain.exponentialRampToValueAtTime(0.001, t + length);
-  out.connect(effectsOut);
+  out.connect(ctx.destination);
 
   const voice = ctx.createOscillator();
   voice.type = 'sawtooth';
@@ -101,28 +100,17 @@ function cry(pitches, length, volume, delay) {
   }
 }
 
-function roar() {
-  cry([170, 260, 230, 80], 1.2, 0.9, 0);
-  cry([85, 130, 110, 45], 1.3, 0.9, 0.03);
-  crash(1, 700, 0.35);
-}
-
 const SOUNDS = {
-  roar,
-  gorilla: roar,
-  stomp: () => { crash(0.22, 220, 0.9); tone(70, 32, 0.25, 0.5, 0, 'sine'); },
-  smash: () => { crash(0.35, 2600, 0.5); tone(140, 50, 0.2, 0.3, 0, 'triangle'); },
-  squash: () => { crash(0.5, 500, 0.7); roar(); },
-  bonk: () => { tone(760, 280, 0.14, 0.3, 0, 'triangle'); tone(1100, 500, 0.3, 0.06, 0.08, 'sine'); },
-  screech: () => cry([1100, 2100, 1800, 2300, 1300], 1.1, 0.5, 0),
-  plant: () => tone(260, 120, 0.1, 0.2, 0, 'triangle'), // hollow coconut knock
-  kick: () => tone(120, 420, 0.12),
-  hop: () => tone(180, 520, 0.22, 0.16, 0, 'triangle'),
-  roll: () => crash(0.12, 320, 0.5), // someone rolling past
-  fuse: () => crash(0.05, 5000, 0.12),
-  throw: () => tone(240, 760, 0.18, 0.2, 0, 'triangle'),
-  land: () => tone(200, 80, 0.12, 0.25, 0, 'triangle'),
+  fire: () => { // a crack, a falling scream, and a rumble
+    crash(0.9, 7000, 0.4);
+    tone(2400, 70, 0.55, 0.16, 0, 'sawtooth');
+    tone(1200, 45, 0.8, 0.2, 0, 'square');
+    tone(90, 30, 0.9, 0.45, 0, 'sine');
+  },
+  shoot: () => { crash(0.12, 1400, 0.2); tone(210, 70, 0.14, 0.28, 0, 'triangle'); }, // hollow thump
+  bounce: () => tone(520, 300, 0.07, 0.18, 0, 'triangle'), // coconut on stone
   boom: () => { crash(0.5, 2200, 0.35); tone(130, 35, 0.35, 0.2, 0, 'triangle'); },
+  bump: () => { tone(190, 110, 0.12, 0.3, 0, 'sine'); tone(620, 480, 0.05, 0.08, 0, 'triangle'); },
   pickup: () => { tone(520, 520, 0.07); tone(780, 780, 0.1, 0.08, 0.07); },
   die: () => { // monkey scream: ooh-ooh-EEEAAAH, a little different each time
     const k = 0.88 + Math.random() * 0.24;
@@ -130,7 +118,7 @@ const SOUNDS = {
     cry([560 * k, 950 * k], 0.11, 0.3, 0.24);
     cry([900 * k, 1500 * k, 1350 * k, 520 * k], 0.75, 0.4, 0.38);
   },
-  slam: () => crash(0.15, 700, 0.25),
+  volcano: () => { crash(1.6, 500, 0.6); tone(70, 28, 1.4, 0.4, 0, 'sine'); },
   beep: () => tone(440, 440, 0.12),
   go: () => { // ooh, ooh, aah
     tone(330, 440, 0.12, 0.2, 0, 'triangle');
@@ -139,6 +127,40 @@ const SOUNDS = {
   },
   win: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, f, 0.3, 0.2, i * 0.12, 'triangle')),
 };
+
+// The rising whine of lasers charging up, one for each player doing it.
+const whines = new Map();
+/** Call often, with player -> { level: 0 to 1, volume }. Anyone left out goes quiet. */
+export function whine(levels) {
+  if (!ctx) return;
+  const t = ctx.currentTime, on = !muted && ctx.state === 'running';
+  for (const [id, w] of whines) {
+    if (on && levels.has(id)) continue;
+    w.out.gain.setTargetAtTime(0, t, 0.02);
+    for (const v of w.voices) v.stop(t + 0.15);
+    whines.delete(id);
+  }
+  if (!on) return;
+  for (const [id, { level, volume }] of levels) {
+    let w = whines.get(id);
+    if (!w) {
+      const out = ctx.createGain();
+      out.gain.value = 0;
+      out.connect(ctx.destination);
+      w = { out, voices: ['sawtooth', 'sine'].map((type) => {
+        const o = ctx.createOscillator();
+        o.type = type;
+        o.frequency.value = 130;
+        o.connect(out);
+        o.start();
+        return o;
+      }) };
+      whines.set(id, w);
+    }
+    w.out.gain.setTargetAtTime(volume * (0.3 + 0.7 * level), t, 0.03);
+    w.voices.forEach((o, i) => o.frequency.setTargetAtTime(130 * 2 ** (level * 3.3 + i), t, 0.03));
+  }
+}
 
 // ---------- music ----------
 
@@ -374,15 +396,12 @@ export function toggleMusic() {
   else startMusic();
 }
 // Browsers slow timers down in hidden tabs, which would make the music stutter.
-document.addEventListener('visibilitychange', () => (document.hidden ? stopMusic() : startMusic()));
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return startMusic();
+  stopMusic();
+  whine(new Map());
+});
 
-/** `pan` runs from -1 on the left to 1 on the right. */
-export function play(name, { volume = 1, pan = 0 } = {}) {
-  if (!ctx || muted || ctx.state !== 'running') return;
-  effectsOut = ctx.createGain();
-  effectsOut.gain.value = volume;
-  const side = ctx.createStereoPanner();
-  side.pan.value = pan;
-  effectsOut.connect(side).connect(ctx.destination);
-  SOUNDS[name]?.();
+export function play(name) {
+  if (ctx && !muted && ctx.state === 'running') SOUNDS[name]?.();
 }

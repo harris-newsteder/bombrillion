@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-build="">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -39,26 +39,20 @@
         <button type="button" data-n="3">3</button>
         <button type="button" data-n="5">5</button>
       </div>
-      <div class="row" id="views" role="group" aria-label="View for everyone">
-        <span>View</span>
-        <button type="button" data-first="1">First person</button>
-        <button type="button" data-first="">Above</button>
-      </div>
       <button type="button" id="start" class="primary">Start</button>
       <p id="waiting" class="muted">Waiting for the host to start.</p>
     </div>
     <table class="muted help">
       <thead><tr><th></th><th>Keyboard</th><th>Gamepad</th></tr></thead>
       <tbody>
-        <tr><th>Move</th><td><kbd>WASD</kbd> or arrows</td><td>Stick or D-pad</td></tr>
-        <tr><th>Look (first person)</th><td>Mouse, or <kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>Right stick</td></tr>
-        <tr><th>Hop to peek, or<br>leap if moving</th><td><kbd>Space</kbd></td><td><kbd>Y</kbd></td></tr>
-        <tr><th>Drop a bomb</th><td>Click, or <kbd>Enter</kbd></td><td><kbd>A</kbd></td></tr>
-        <tr><th>Throw a bomb</th><td><kbd>E</kbd> or right-click</td><td><kbd>X</kbd></td></tr>
+        <tr><th>Roll</th><td><kbd>WASD</kbd> or arrows</td><td>Left stick</td></tr>
+        <tr><th>Aim</th><td>Mouse</td><td>Right stick</td></tr>
+        <tr><th>Fire</th><td>Click or <kbd>Space</kbd></td><td><kbd>A</kbd> or trigger</td></tr>
       </tbody>
     </table>
-    <p class="muted help">Throw the bomb you're standing on, or the one in front of you. It flies over walls, and stuns whoever it hits.</p>
-    <p class="muted help">The Gorilla hunts by sound: stand still to stay hidden, and use bombs to stun it. Cornered? Leap over it. If you're out, haunt the others as a ghost.</p>
+    <p class="muted help">You get a random weapon each round.</p>
+    <p class="muted help">Laser: hold fire for 1.25 seconds and it goes off by itself. Let go early and you lose the charge.</p>
+    <p class="muted help">Bazooka: coconuts bounce off one wall and explode on the next thing they hit. That includes you, on the way back.</p>
     <button type="button" class="audio music">Music on</button>
   </main>
 
@@ -70,6 +64,7 @@
     <div id="stage">
       <canvas id="board3d" hidden></canvas>
       <canvas id="board" width="720" height="624"></canvas>
+      <canvas id="sight" aria-hidden="true"></canvas>
       <div id="banner" role="status"></div>
     </div>
     <footer>
@@ -81,6 +76,7 @@
     <ul id="hints" aria-label="Controls"></ul>
   </main>
 
+  <div id="flash" aria-hidden="true"></div>
   <div id="offline" role="status" hidden>Connection lost. Reconnecting…</div>
   <script type="module" src="client.js"></script>
 </body>

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import { readFile } from 'node:fs/promises';
-import { randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { WebSocketServer } from 'ws';
 import { Game } from './game.js';
@@ -25,19 +25,23 @@ const FILES = {
   '/shared.js': ['shared.js', 'text/javascript'],
 };
 
-const server = http.createServer(async (req, res) => {
-  const file = FILES[req.url.split('?')[0]];
+// Read once, so that pages always match the rules this server is running. BUILD tells
+// a page left open from before an update that it needs to reload.
+const bodies = new Map();
+for (const [url, [name]] of Object.entries(FILES)) {
+  bodies.set(url, await readFile(new URL(`./public/${name}`, import.meta.url)));
+}
+const BUILD = createHash('sha256').update(Buffer.concat([...bodies.values()])).digest('hex').slice(0, 12);
+bodies.set('/', String(bodies.get('/')).replace('data-build=""', `data-build="${BUILD}"`));
+
+const server = http.createServer((req, res) => {
+  const url = req.url.split('?')[0], file = Object.hasOwn(FILES, url) && FILES[url];
   if (!file) {
     res.writeHead(404).end('Not found');
     return;
   }
-  try {
-    const body = await readFile(new URL(`./public/${file[0]}`, import.meta.url));
-    res.writeHead(200, { 'Content-Type': `${file[1]}; charset=utf-8`, 'Cache-Control': 'no-cache' });
-    res.end(body);
-  } catch {
-    res.writeHead(500).end('Could not read file');
-  }
+  res.writeHead(200, { 'Content-Type': `${file[1]}; charset=utf-8`, 'Cache-Control': 'no-cache' });
+  res.end(bodies.get(url));
 });
 
 // ---------- rooms ----------
@@ -57,7 +61,6 @@ function lanAddress() {
 class Room {
   constructor(code) {
     this.code = code;
-    this.first = true; // first-person view, for everyone or no one, to be fair
     this.players = []; // { id, token, name, color, wins, ws, away }
     this.nextId = 1;
     this.target = 3;
@@ -101,7 +104,7 @@ class Room {
   announce() {
     const msg = JSON.stringify({
       t: 'room', state: this.state, target: this.target, winner: this.winner,
-      host: this.host?.id ?? null, solo: this.solo, first: this.first,
+      host: this.host?.id ?? null, solo: this.solo,
       players: this.players.map((p) => ({
         id: p.id, name: p.name, color: p.color, wins: p.wins, online: !!p.ws,
       })),
@@ -176,7 +179,7 @@ class Room {
 
     if (!this.game) return;
     const msg = JSON.stringify(this.frame(false));
-    this.game.gridChanged = false;
+    this.game.fresh = false;
     for (const p of this.players) send(p.ws, msg);
   }
 }
@@ -199,6 +202,7 @@ wss.on('connection', (ws) => {
   ws.alive = true;
   ws.on('pong', () => { ws.alive = true; });
   ws.on('error', () => {}); // 'close' always follows
+  send(ws, { t: 'build', build: BUILD });
 
   ws.on('message', (data) => {
     let m;
@@ -222,13 +226,13 @@ wss.on('connection', (ws) => {
     }
 
     if (m.t === 'i') {
-      if (Number.isInteger(m.s) && [0, 1, 2, 3, 4].includes(m.d)) room.game?.input(me.id, m.s, m.d, m.b === 1, m.h === 1, m.j === 1, [1, 2, 3, 4].includes(m.f) ? m.f : 0);
+      const within = (n, most) => Number.isInteger(n) && Math.abs(n) <= most; // all in hundredths
+      if (Number.isInteger(m.s) && within(m.x, 100) && within(m.y, 100) && within(m.a, 315)) {
+        room.game?.input(me.id, m.s, m.x / 100, m.y / 100, m.a / 100, m.b === 1,
+          Number.isFinite(m.v) ? m.v : undefined);
+      }
     } else if (room.host === me && room.state === 'lobby') {
       if (m.t === 'start') room.startMatch();
-      if (m.t === 'view') {
-        room.first = m.first === true;
-        room.announce();
-      }
       if (m.t === 'target' && [1, 3, 5].includes(m.n)) {
         room.target = m.n;
         room.announce();
